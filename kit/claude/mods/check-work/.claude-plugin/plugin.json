@@ -1,0 +1,5 @@
+{
+    "name": "check-work",
+    "version": "0.1.0",
+    "description": "Sends the model back once when it changed code but did not run a passing test, build or type check"
+}

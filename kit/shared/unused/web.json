@@ -1,0 +1,15 @@
+{
+  "url": "https://gemini.google.com",
+  "model": "flash",
+  "smart": "pro",
+  "judge": "",
+  "context": 128000,
+  "output": 65536,
+  "claude_env": {},
+  "models": {
+    "pro": "Gemini Web Pro",
+    "thinking": "Gemini Web Thinking",
+    "flash": "Gemini Web Flash"
+  },
+  "fallback": ["unused", "exp"]
+}

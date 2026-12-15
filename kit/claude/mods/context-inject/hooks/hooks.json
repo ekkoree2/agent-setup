@@ -1,0 +1,15 @@
+{
+    "hooks": {
+        "SessionStart": [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "{{PYTHON}} -B \"{{HOME}}/.agent-setup/hooks/claude_context.py\" claude",
+                        "timeout": 15
+                    }
+                ]
+            }
+        ]
+    }
+}

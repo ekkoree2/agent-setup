@@ -1,0 +1,5 @@
+{
+    "name": "effort-fit",
+    "version": "0.1.0",
+    "description": "Lowers thinking effort on routine turns when the model is set to high or xhigh, and keeps the full effort for ideas, planning and hard debugging"
+}

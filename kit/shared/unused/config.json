@@ -1,0 +1,30 @@
+{
+  "url": "https://unused.market",
+  "model": "glm-5.3",
+  "smart": "kimi-k3.1-pro",
+  "judge": "deepseek-v4.1-flash",
+  "context": 200000,
+  "output": 16384,
+  "claude_env": {},
+  "models": {
+    "glm-5.3": "GLM 5.3",
+    "glm-5.2": "GLM 5.2",
+    "kimi-k3.1-pro": "Kimi K3.1 Pro",
+    "kimi-k3": "Kimi K3",
+    "kimi-k2.7-code": "Kimi K2.7 Code",
+    "deepseek-v4-pro": "DeepSeek V4 Pro",
+    "deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
+    "qwen3-coder-next": "Qwen3 Coder Next",
+    "minimax-m2.5": "MiniMax M2.5",
+    "claude-opus-5-5": "Claude Opus 5.5",
+    "claude-sonnet-5-5": "Claude Sonnet 5.5",
+    "claude-fable-5-2": "Claude Fable 5.2",
+    "claude-haiku-5-5": "Claude Haiku 5.5",
+    "gpt-6.2-astra": "GPT 6.2 Astra",
+    "gpt-6.2-sol": "GPT 6.2 Sol",
+    "gpt-6.1-sol": "GPT 6.1 Sol",
+    "gpt-6-luna": "GPT 6 Luna",
+    "gemini-4-argon": "Gemini 4 Argon",
+    "gemini-3.8-flash": "Gemini 3.8 Flash"
+  }
+}

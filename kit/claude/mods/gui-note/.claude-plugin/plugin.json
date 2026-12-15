@@ -1,0 +1,5 @@
+{
+    "name": "gui-note",
+    "version": "0.1.0",
+    "description": "Prints notes from the other mods into the chat of an app that hides hook messages"
+}

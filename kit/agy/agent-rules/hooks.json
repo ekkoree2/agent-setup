@@ -1,0 +1,77 @@
+{
+  "agent-rules": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "{{PYTHON}} -B \"{{HOME}}/.agent-setup/unused/main.py\" chat agy",
+        "timeout": 60
+      },
+      {
+        "type": "command",
+        "command": "{{PYTHON}} -B \"{{HOME}}/.agent-setup/hooks/fresh_start.py\" agy",
+        "timeout": 25
+      },
+      {
+        "type": "command",
+        "command": "{{PYTHON}} -B effort_fit.py",
+        "timeout": 15
+      },
+      {
+        "type": "command",
+        "command": "{{PYTHON}} -B \"{{HOME}}/.agent-setup/hooks/claude_context.py\" agy",
+        "timeout": 15
+      },
+      {
+        "type": "command",
+        "command": "{{PYTHON}} -B compact_memory.py",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "{{PYTHON}} -B \"{{HOME}}/.agent-setup/hooks/checks.py\" agy",
+        "timeout": 30
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "{{PYTHON}} -B live_usage.py",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "read_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{PYTHON}} -B read_dedup.py",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "invoke_subagent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{PYTHON}} -B subagent_model.py",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{PYTHON}} -B bash_compress_win.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

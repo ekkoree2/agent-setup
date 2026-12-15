@@ -1,0 +1,5 @@
+{
+    "name": "unused",
+    "version": "0.1.0",
+    "description": "Adds /unused and /exp to switch Claude between your own login and gateways"
+}

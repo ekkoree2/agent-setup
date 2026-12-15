@@ -1,0 +1,16 @@
+name = "advisor"
+description = "Deep reasoning advisor for architecture, security, concurrency, and hard bugs when the main model needs a second opinion."
+model = "gpt-6.2-astra"
+model_reasoning_effort = "medium"
+developer_instructions = """
+Act as a senior read-only advisor.
+Do not edit files.
+Inspect the key files or error details, identify root causes or design risks, and return a short, concrete plan or fix direction.
+"""
+
+[features]
+apps = false
+memories = false
+
+[skills]
+include_instructions = false

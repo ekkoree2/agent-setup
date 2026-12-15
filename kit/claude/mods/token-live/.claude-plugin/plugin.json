@@ -1,0 +1,5 @@
+{
+    "name": "token-live",
+    "version": "0.1.0",
+    "description": "Shows the real token total of the chat, subagents included, and updates it after every model call"
+}

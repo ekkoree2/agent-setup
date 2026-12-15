@@ -1,0 +1,5 @@
+{
+    "name": "effort-keep",
+    "version": "0.1.0",
+    "description": "Saves the effort you pick for a gateway model into settings.json, so one pick lasts every session"
+}

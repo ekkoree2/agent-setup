@@ -1,0 +1,17 @@
+name = "explorer"
+description = "Fast, low-cost codebase explorer for searches, file reads, and gathering evidence."
+model = "gpt-6-luna"
+model_reasoning_effort = "low"
+developer_instructions = """
+Stay in read-only exploration mode.
+Do not edit files.
+Use targeted searches and short file slices instead of dumping whole files.
+Return concise findings with exact file paths and line numbers.
+"""
+
+[features]
+apps = false
+memories = false
+
+[skills]
+include_instructions = false

@@ -1,0 +1,107 @@
+{
+  "force": {
+    "permissions": {
+      "deny": [
+        "Read(./.env)",
+        "Read(./**/.env)",
+        "Read(./secrets/**)",
+        "Read(./.secrets/**)"
+      ]
+    },
+    "autoCompactWindow": 153000,
+    "promptCacheTtl": "5m",
+    "subagentPromptCacheTtl": "5m",
+    "bashOutputMaxChars": 14000,
+    "enableArtifact": false,
+    "disableClaudeAiConnectors": true,
+    "syncClaudeAiSkills": false,
+    "disableBundledSkills": true,
+    "promptSuggestionEnabled": false,
+    "awaySummaryEnabled": false,
+    "precomputeCompactionEnabled": false,
+    "skillOverrides": {
+      "token-optimizer:apply-safe": "user-invocable-only",
+      "token-optimizer:fleet-auditor": "user-invocable-only",
+      "token-optimizer:health": "user-invocable-only",
+      "token-optimizer:next": "user-invocable-only",
+      "token-optimizer:pilot-report": "user-invocable-only",
+      "token-optimizer:quick": "user-invocable-only",
+      "token-optimizer:resume-checkpoint": "user-invocable-only",
+      "token-optimizer:token-coach": "user-invocable-only",
+      "token-optimizer:token-dashboard": "user-invocable-only",
+      "token-optimizer:token-optimizer": "user-invocable-only"
+    },
+    "env": {
+      "CLAUDE_CODE_USE_POWERSHELL_TOOL": "0",
+      "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES": "1",
+      "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+      "TOKEN_OPTIMIZER_HOOKS_USERPROMPTSUBMIT": "0",
+      "TOKEN_OPTIMIZER_READ_CACHE_MODE": "shadow",
+      "TOKEN_OPTIMIZER_LARGE_OUTPUT": "1",
+      "TOKEN_OPTIMIZER_PROGRESSIVE_CHECKPOINTS": "0",
+      "TOKEN_OPTIMIZER_ROUTING": "0",
+      "TOKEN_OPTIMIZER_CODEMAP": "0"
+    }
+  },
+  "fill": {
+    "model": "sonnet",
+    "advisorModel": "",
+    "switchModelsOnFlag": false,
+    "cleanupPeriodDays": 99999,
+    "modelSettings": {
+      "claude-opus-5-5": {
+        "effortLevel": "medium"
+      },
+      "claude-sonnet-5-5": {
+        "effortLevel": "medium"
+      }
+    }
+  },
+  "drop": {
+    "env": ["CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_SUBAGENT_EFFORT"]
+  },
+  "plugins": {
+    "token-optimizer@alexgreensh-token-optimizer": "alexgreensh/token-optimizer"
+  },
+  "codex": {
+    "": {
+      "project_doc_fallback_filenames": "[\"CLAUDE.md\"]",
+      "project_doc_max_bytes": "32768",
+      "model_auto_compact_token_limit": "120000",
+      "tool_output_token_limit": "1800",
+      "plan_mode_reasoning_effort": "\"high\""
+    },
+    "skills": {
+      "max_context_tokens": "2000"
+    },
+    "features": {
+      "apps": "false",
+      "tool_suggest": "false"
+    },
+    "tui": {
+      "status_line": "[\"model-with-reasoning\", \"context-used\", \"used-tokens\", \"total-output-tokens\", \"five-hour-limit\", \"weekly-limit\", \"git-branch\"]",
+      "terminal_title": "[\"thread-title\", \"context-used\", \"five-hour-limit\"]"
+    }
+  },
+  "codex_drop": {
+    "agents": ["default_subagent_model", "default_subagent_reasoning_effort"]
+  },
+  "codex_fill": {
+    "": {
+      "model_reasoning_effort": "\"medium\""
+    }
+  },
+  "agy": {
+    "model": "Gemini 4 Neon (Medium)"
+  },
+  "agy_config": {
+    "plugins": {
+      "swarm": {
+        "enabled": false
+      }
+    }
+  },
+  "agy_env": {
+    "AGY_CLI_AUTO_COMPACT_OVERRIDE": "120K"
+  }
+}

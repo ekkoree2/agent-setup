@@ -1,0 +1,13 @@
+{
+    "name": "fresh-start",
+    "version": "0.1.0",
+    "description": "Rewrites coding prompts in Karpathy style and starts a fresh chat for unrelated work in big chats",
+    "userConfig": {
+        "minTokens": {
+            "type": "number",
+            "title": "Chat size",
+            "description": "Only start fresh when the chat is above this many tokens",
+            "default": 35000
+        }
+    }
+}

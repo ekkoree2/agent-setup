@@ -1,0 +1,5 @@
+{
+    "name": "context-inject",
+    "version": "0.1.0",
+    "description": "Adds the shared code style and agent-setup notes at every session start, so no CLAUDE.md or memory file is needed"
+}

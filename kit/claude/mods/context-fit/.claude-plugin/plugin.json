@@ -1,0 +1,5 @@
+{
+    "name": "context-fit",
+    "version": "0.2.0",
+    "description": "Keeps context lean: defers unused tools, hides unused agents and skills, scales reads/greps/command output with chat fill, deduplicates unchanged re-reads, and routes lookup subagents to haiku"
+}

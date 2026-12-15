@@ -1,0 +1,6 @@
+{
+  "name": "agent-rules",
+  "displayName": "Agent rules",
+  "version": "1.0.0",
+  "description": "Claude rules and memory, fresh-start guard, check-work, read and bash limits from agent-setup."
+}
