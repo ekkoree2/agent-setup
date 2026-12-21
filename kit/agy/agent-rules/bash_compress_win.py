@@ -59,11 +59,23 @@ def get_subcmd(tokens: list[str]) -> str:
     return ""
 
 
-def is_python_non_interactive(tokens: list[str]) -> bool:
+def get_py_vars(command: str) -> set[str]:
+    cleaned = strip_here_strings(command)
+    found: set[str] = set()
+    for match in re.finditer(r"(\$\w+)\s*=\s*(?:[\"'][^\"']*\.py[\"']|join-path\b[^\r\n;|]*[\"'][^\"']*\.py[\"'])", cleaned, re.I):
+        if "bash_compress_win.py" not in match.group(0).lower():
+            found.add(match.group(1).lower())
+    return found
+
+
+def is_python_non_interactive(tokens: list[str], py_vars: set[str] | None = None) -> bool:
     for part in tokens[1:]:
         if part in ("-c", "-m", "-"):
             return True
-        if part.lower().endswith(".py") and "bash_compress_win.py" not in part.lower():
+        low = part.lower()
+        if low.endswith(".py") and "bash_compress_win.py" not in low:
+            return True
+        if py_vars and low in py_vars:
             return True
     return False
 
@@ -84,6 +96,10 @@ def is_ps_non_interactive(tokens: list[str]) -> bool:
 
 def is_cli_non_interactive(head: str, tokens: list[str]) -> bool:
     args = [part.lower() for part in tokens[1:]]
+    if head == "codex":
+        return (len(args) == 1 and args[0] in ("--version", "-v", "--help", "-h")) or (
+            len(args) == 2 and args[0] == "exec" and args[1] in ("--help", "-h")
+        )
     if head == "claude":
         return any(arg in ("plugin", "--version", "-v", "--help", "-h", "-p", "--print") for arg in args)
     if head == "agy":
@@ -95,7 +111,7 @@ def is_cli_non_interactive(head: str, tokens: list[str]) -> bool:
     return False
 
 
-def is_allowed(tokens: list[str]) -> bool:
+def is_allowed(tokens: list[str], py_vars: set[str] | None = None) -> bool:
     if not tokens:
         return False
     head = Path(tokens[0]).stem.lower()
@@ -142,12 +158,12 @@ def is_allowed(tokens: list[str]) -> bool:
             "format",
         )
     if head in ("python", "python3", "py"):
-        return is_python_non_interactive(tokens)
+        return is_python_non_interactive(tokens, py_vars)
     if head in ("node", "bun", "deno"):
         return is_js_non_interactive(tokens)
     if head in ("powershell", "pwsh"):
         return is_ps_non_interactive(tokens)
-    if head in ("claude", "agy"):
+    if head in ("claude", "agy", "codex"):
         return is_cli_non_interactive(head, tokens)
     return head in (
         "pytest",
@@ -327,7 +343,6 @@ def should_wrap_ps(command: str) -> bool:
     if len(command) > 8000 or "bash_compress_win.py" in command.lower():
         return False
     blocked = {
-        "codex",
         "ssh",
         "vim",
         "nvim",
@@ -344,6 +359,7 @@ def should_wrap_ps(command: str) -> bool:
         "pause",
         "enter-pssession",
     }
+    py_vars = get_py_vars(command)
     has_allowed = False
     for tokens in get_ps_segments(command):
         head = Path(tokens[0]).stem.lower()
@@ -351,9 +367,9 @@ def should_wrap_ps(command: str) -> bool:
             return False
         if head in ("powershell", "pwsh") and not is_ps_non_interactive(tokens):
             return False
-        if head in ("claude", "agy") and not is_cli_non_interactive(head, tokens):
+        if head in ("claude", "agy", "codex") and not is_cli_non_interactive(head, tokens):
             return False
-        if is_allowed(tokens):
+        if is_allowed(tokens, py_vars):
             has_allowed = True
     return has_allowed
 
@@ -428,6 +444,7 @@ def prune_spills(folder: Path) -> None:
 
 
 def spill_raw(label: str, raw: str) -> str:
+    raw = raw.replace("\x00", " ")
     folder = Path(tempfile.gettempdir()) / "agent-setup-cmd-out"
     digest = hashlib.sha256(f"{label}|{raw}".encode("utf-8", errors="replace")).hexdigest()[:16]
     path = folder / f"{digest}.txt"
@@ -440,11 +457,13 @@ def spill_raw(label: str, raw: str) -> str:
         return ""
 
 
-def emit_output(label: str, stdout: str, stderr: str, limit: int) -> None:
+def emit_output(label: str, stdout: str, stderr: str, limit: int, exit_code: int = 0) -> None:
     parts = [part for part in (stdout, stderr) if part]
-    raw = "\n".join(parts)
+    raw = "\n".join(parts).replace("\x00", " ")
     text, was_line_trimmed = clean_text(raw)
-    is_long = len(text) > limit + 2000
+    if exit_code:
+        limit = max(limit, 6000)
+    is_long = len(text) > limit + (2000 if exit_code else 1000)
     if is_long or was_line_trimmed:
         saved = spill_raw(label, raw)
         if not saved:
@@ -485,7 +504,7 @@ def run_wrapped(tokens: list[str], limit: int) -> int:
     except OSError as error:
         sys.stderr.write(f"{error}\n")
         return 127
-    emit_output(str(tokens), result.stdout or "", result.stderr or "", limit if result.returncode == 0 else max(limit, 14000))
+    emit_output(str(tokens), result.stdout or "", result.stderr or "", limit, result.returncode)
     return int(result.returncode)
 
 
@@ -518,7 +537,7 @@ def run_ps(encoded: str, limit: int) -> int:
     except OSError as error:
         sys.stderr.write(f"{error}\n")
         return 127
-    emit_output(command, result.stdout or "", result.stderr or "", limit if result.returncode == 0 else max(limit, 14000))
+    emit_output(command, result.stdout or "", result.stderr or "", limit, result.returncode)
     return int(result.returncode)
 
 

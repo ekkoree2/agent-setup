@@ -1,4 +1,4 @@
-import type { EngineInterface, Register, TurnStepInput } from "claude-code";
+import type { Register, TurnStepInput } from "claude-code";
 
 type Level = "low" | "medium" | "high" | "xhigh" | "max";
 type Settings = { modelSettings?: Record<string, { effortLevel?: unknown }> };
@@ -11,12 +11,6 @@ function stripVariant(model: string): string {
 
 function getLevel(value: TurnStepInput["effort"]): Level | undefined {
     return typeof value === "string" && LEVELS.includes(value) ? value : undefined;
-}
-
-async function isOpusPlan($: EngineInterface): Promise<boolean> {
-    const rows = await $.config.list();
-    const model = rows.find((row) => row.key === "model")?.value;
-    return typeof model === "string" && (model === "opusplan" || model.startsWith("opusplan["));
 }
 
 function findEntry(settings: Settings, model: string): { effortLevel?: unknown } | undefined {
@@ -34,7 +28,7 @@ export const register: Register = (on) => {
         if (e.agentId !== undefined) {
             return yield* next(e);
         }
-        if (!(await $.env.get("ANTHROPIC_BASE_URL")) || (await $.env.get("CLAUDE_CODE_EFFORT_LEVEL")) || await isOpusPlan($)) {
+        if (!(await $.env.get("ANTHROPIC_BASE_URL")) || (await $.env.get("CLAUDE_CODE_EFFORT_LEVEL"))) {
             return yield* next(e);
         }
         const level = getLevel(e.effort);

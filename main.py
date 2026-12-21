@@ -87,7 +87,7 @@ def run_once(
     return printer
 
 
-def run_interactive(home: Path, kit: Path) -> int:
+def run_menu(home: Path, kit: Path) -> int:
     menu = Menu(load_state(home, kit))
     while True:
         choice = menu.choose()
@@ -119,9 +119,23 @@ def run_interactive(home: Path, kit: Path) -> int:
             break
 
 
+def run_quick(home: Path, kit: Path) -> int:
+    agents = tuple(Agent)
+    is_forced = False
+    while True:
+        printer = run_once(home, kit, agents, Mode.SETUP, is_forced, Pick(), {}, True)
+        after = printer.ask_after(Mode.SETUP, printer.has_kept(), is_forced, True)
+        if after == "force":
+            is_forced = True
+            continue
+        if after == "menu":
+            return run_menu(home, kit)
+        return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="agent-setup")
-    parser.add_argument("mode", nargs="?", default=None, choices=[mode.value for mode in Mode])
+    parser.add_argument("mode", nargs="?", default=None, choices=[*(mode.value for mode in Mode), "menu"])
     parser.add_argument("--only", "-a", default="", help="comma-separated agents: claude,codex,agy")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--yes", "-y", action="store_true")
@@ -155,17 +169,16 @@ def main() -> int:
     )
     home = Path.home()
     kit = Path(__file__).resolve().parent / "kit"
-    if (
-        arguments.mode is None
-        and not arguments.only
-        and not arguments.yes
-        and not arguments.force
-        and not pick.has_any()
-        and not arguments.api
-        and sys.stdin.isatty()
-        and sys.stdout.isatty()
-    ):
-        return run_interactive(home, kit)
+    has_flags = bool(arguments.only or arguments.yes or arguments.force or pick.has_any() or arguments.api)
+    is_tty = sys.stdin.isatty() and sys.stdout.isatty()
+    if arguments.mode == "menu":
+        if has_flags:
+            parser.error("menu takes no other flags")
+        if not is_tty:
+            parser.error("menu needs an interactive terminal")
+        return run_menu(home, kit)
+    if arguments.mode is None and not has_flags and is_tty:
+        return run_quick(home, kit)
     mode = Mode(arguments.mode or Mode.SETUP.value)
     try:
         agents = get_agents(arguments.only)

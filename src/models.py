@@ -1,3 +1,4 @@
+import os
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -17,7 +18,7 @@ class Mode(Enum):
 
 
 class Agent(Enum):
-    CLAUDE = ("claude", "Claude Code", "optimizer + fresh-start/opusplan")
+    CLAUDE = ("claude", "Claude Code", "optimizer + fresh-start")
     CODEX = ("codex", "Codex CLI", "optimizer + explorer/advisor")
     AGY = ("agy", "Antigravity CLI", "optimizer + model routing")
 
@@ -28,23 +29,81 @@ class Agent(Enum):
 
 
 class Api(Enum):
-    OWN = ("own", "your own login", "", "", "", "", "")
-    UNUSED = ("unused", "unused.market", "config.json", "unused.key", "UNUSED_API_KEY", "unused-", "")
-    EXP = ("exp", "experientiallabs.ai", "exp.json", "exp.key", "EXPLABS_API_KEY", "exp-", "")
-    WEB = ("web", "Gemini Web", "web.json", "web/cookies.json", "", "web-", "agy")
+    OWN = ("own", "your own login", "", "", "", "", "", "", "", 0, 0)
+    UNUSED = (
+        "unused",
+        "unused.market",
+        "https://unused.market",
+        "UNUSED_BASE_URL",
+        "",
+        "unused.key",
+        "UNUSED_API_KEY",
+        "unused-",
+        "",
+        200000,
+        16384,
+    )
+    EXP = (
+        "exp",
+        "experientiallabs.ai",
+        "https://api.experientiallabs.ai",
+        "EXPLABS_BASE_URL",
+        "",
+        "exp.key",
+        "EXPLABS_API_KEY",
+        "exp-",
+        "",
+        200000,
+        16384,
+    )
+    WEB = (
+        "web",
+        "Gemini Web",
+        "https://gemini.google.com",
+        "",
+        "web.json",
+        "web/cookies.json",
+        "",
+        "web-",
+        "agy",
+        128000,
+        65536,
+    )
 
-    def __init__(self, key: str, title: str, config: str, key_file: str, env_key: str, prefix: str, only: str) -> None:
+    def __init__(
+        self,
+        key: str,
+        title: str,
+        url: str,
+        url_env: str,
+        config: str,
+        key_file: str,
+        env_key: str,
+        prefix: str,
+        only: str,
+        context: int,
+        output: int,
+    ) -> None:
         self.key: str = key
         self.title: str = title
+        self.url: str = url
+        self.url_env: str = url_env
         self.config: str = config
         self.key_file: str = key_file
         self.env_key: str = env_key
         self.prefix: str = prefix
         self.only: str = only
+        self.context: int = context
+        self.output: int = output
 
     @property
     def is_gateway(self) -> bool:
-        return bool(self.config)
+        return self is not Api.OWN
+
+    def get_url(self) -> str:
+        raw = os.environ.get(self.url_env, "").strip() if self.url_env else ""
+        base = (raw or self.url).rstrip("/")
+        return base[:-3] if base.endswith("/v1") else base
 
     def fits(self, agent: "Agent") -> bool:
         return not self.only or self.only == agent.key
@@ -95,7 +154,6 @@ class Family(Enum):
 
 class Pair(Enum):
     SONNET = ("sonnet", "sonnet + opus advisor agent", "sonnet", "", (Family.SONNET, Family.OPUS))
-    OPUS_PLAN = ("opus-plan", "opus thinks, sonnet builds + haiku", "opusplan", "", (Family.SONNET, Family.OPUS))
     SONNET_OPUS = ("sonnet-opus", "sonnet + built-in opus advisor", "sonnet", "opus", (Family.SONNET,))
     OPUS = ("opus", "opus only", "opus", "", (Family.OPUS,))
 

@@ -2,7 +2,7 @@
   "url": "https://gemini.google.com",
   "model": "flash",
   "smart": "pro",
-  "judge": "",
+  "judge": "flash",
   "context": 128000,
   "output": 65536,
   "claude_env": {},

@@ -5,7 +5,6 @@ import { expect, test } from "claude-code/testing";
 type SeenStep = { model: string; effort: TurnStepInput["effort"] };
 
 type World = {
-    configModel: string;
     env: Record<string, string>;
     settings: Record<string, unknown>;
     shouldThrow: boolean;
@@ -16,7 +15,6 @@ type World = {
 
 function setup(on: On, overrides: Partial<World> = {}): World {
     const world: World = {
-        configModel: "glm-5.3",
         env: { USERPROFILE: "C:/home", ANTHROPIC_BASE_URL: "https://unused.market" },
         settings: { modelSettings: { "glm-5.3": { effortLevel: "xhigh" } } },
         shouldThrow: false,
@@ -25,18 +23,6 @@ function setup(on: On, overrides: Partial<World> = {}): World {
         steps: [],
         ...overrides,
     };
-    on("config.list", () => ({
-        value: [
-            {
-                key: "model",
-                label: "Model",
-                kind: "choice",
-                value: world.configModel,
-                provider: { plugin: "engine", tier: "core" },
-                isLocked: false,
-            },
-        ],
-    }));
     on("env.get", ($, e) => ({ value: world.env[e.name] ?? "" }));
     on("fs.read", () => {
         if (world.shouldThrow) {
@@ -115,16 +101,12 @@ test("a variant model name saves under the base name", async ($, on) => {
     expect(world.settings.modelSettings).toEqual({ "glm-5.3": { effortLevel: "xhigh" } });
 });
 
-test("own login and opusplan step aside", async ($, on) => {
+test("own login steps aside", async ($, on) => {
     const world = setup(on, { env: { USERPROFILE: "C:/home" } });
     await $.turn.start({ turnId: "t1", text: "build it" });
     await runStep($, { turnId: "t1", index: 0, model: "glm-5.3", effort: "max", messageCount: 1 });
-    world.env.ANTHROPIC_BASE_URL = "https://unused.market";
-    world.configModel = "opusplan";
-    await $.turn.start({ turnId: "t2", text: "build it again" });
-    await runStep($, { turnId: "t2", index: 0, model: "glm-5.3", effort: "max", messageCount: 3 });
     expect(world.writes.length).toBe(0);
-    expect(world.steps).toHaveLength(2);
+    expect(world.steps).toHaveLength(1);
 });
 
 test("an env effort override steps aside", async ($, on) => {

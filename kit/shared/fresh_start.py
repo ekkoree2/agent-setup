@@ -12,17 +12,19 @@ from typing import Any
 
 import gui
 import keys
-from budget import get_agy_tokens
+from budget import get_agy_limit, get_agy_tokens
 
 
 def is_follow_up(prompt: str) -> bool:
     text = prompt.strip()
-    if len(text) < 15 or text.startswith(("+", "/", "$", "[agent-setup judge]", "Goal: ")):
+    if len(text) < 8 or text.startswith(("+", "/", "$", "[agent-setup judge]", "Goal: ")):
         return True
-    if re.search(r"(^|\s)@\S", text):
+    if re.fullmatch(r"(?:unused|exp|web)(?:\s+(?:on|off|status|login|logout))?", text, re.I):
         return True
-    pattern = r"^(i mean|yes|yeah|yep|ok|okay|sure|go ahead|do it|keep|same|wait|never\s*mind|nvm|looks good|lgtm|thanks|thx)\b"
-    return bool(re.match(pattern, text, re.I))
+    if re.match(r"^i mean\b", text, re.I):
+        return True
+    ack = r"^(?:yes|yeah|yep|ok|okay|sure|go ahead|do it|keep|same|wait|never\s*mind|nvm|looks good|lgtm|thanks|thx)\b"
+    return bool(re.match(ack, text, re.I) and (len(text) < 25 or re.fullmatch(ack + r"[\s.,!?]*", text, re.I)))
 
 
 def get_gateway(app: str) -> str:
@@ -41,9 +43,13 @@ def get_gateway(app: str) -> str:
     return match.group(1) if match else "unused"
 
 
+def get_min_tokens(gateway: str) -> int:
+    return 100000 if gateway == "unused" else 35000
+
+
 def get_judge_text(asks: list[str], reply: str, prompt: str) -> str:
     brief = ""
-    if len(prompt) <= 2000:
+    if len(prompt) <= 4000:
         try:
             brief = Path(__file__).with_name("karpathy.txt").read_text(encoding="utf-8").strip()
         except OSError:
@@ -74,29 +80,50 @@ def ask_gateway(name: str, text: str) -> str:
         return ""
     run = subprocess.run(
         [sys.executable, "-B", str(tool), "judge", name],
-        input=text, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=12,
+        input=text, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     return run.stdout if run.returncode == 0 else ""
 
 
 def get_luna_args(codex: str, folder: Path) -> list[str]:
+    cache = Path(tempfile.gettempdir()) / "agent-setup-fresh-start" / "luna-model.json"
     try:
-        run = subprocess.run(
-            [codex, "debug", "models", "--bundled"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        models = json.loads(run.stdout).get("models") or []
-    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
-        return []
-    luna = next((model for model in models if isinstance(model, dict) and model.get("slug") == "gpt-6-luna"), None)
-    if not luna:
-        return []
-    for name in ("tool_mode", "multi_agent_version", "default_service_tier", "model_messages"):
-        luna.pop(name, None)
-    luna.update(service_tiers=[], additional_speed_tiers=[], experimental_supported_tools=[], supports_search_tool=False)
-    luna["apply_patch_tool_type"] = None
+        stat = Path(codex).stat()
+        stamp = [stat.st_mtime_ns, stat.st_size]
+    except OSError:
+        stamp = []
+    luna: Any = None
+    if stamp:
+        try:
+            saved: Any = json.loads(cache.read_text(encoding="utf-8"))
+            if isinstance(saved, dict) and saved.get("stamp") == stamp and isinstance(saved.get("model"), dict):
+                luna = saved["model"]
+        except (OSError, ValueError):
+            pass
+    if luna is None:
+        try:
+            run = subprocess.run(
+                [codex, "debug", "models", "--bundled"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            models = json.loads(run.stdout).get("models") or []
+        except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+            return []
+        luna = next((model for model in models if isinstance(model, dict) and model.get("slug") == "gpt-6-luna"), None)
+        if not luna:
+            return []
+        for name in ("tool_mode", "multi_agent_version", "default_service_tier", "model_messages"):
+            luna.pop(name, None)
+        luna.update(service_tiers=[], additional_speed_tiers=[], experimental_supported_tools=[], supports_search_tool=False)
+        luna["apply_patch_tool_type"] = None
+        if stamp:
+            try:
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                cache.write_text(json.dumps({"stamp": stamp, "model": luna}), encoding="utf-8")
+            except OSError:
+                pass
     path = folder / "models.json"
     path.write_text(json.dumps({"models": [luna]}), encoding="utf-8")
     return ["-c", f"model_catalog_json={json.dumps(path.as_posix())}"]
@@ -127,7 +154,7 @@ def ask_codex(text: str) -> str:
             "-C", folder, "-o", str(path), "-",
         ]
         run = subprocess.run(
-            command, input=text, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=9,
+            command, input=text, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if run.returncode == 0 and path.is_file():
@@ -152,7 +179,7 @@ def ask_agy(text: str) -> str:
         stdin=subprocess.DEVNULL,
         cwd=tempfile.gettempdir(),
         env=env,
-        timeout=12,
+        timeout=15,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     if run.returncode:
@@ -175,19 +202,28 @@ def ask_agy(text: str) -> str:
 
 
 def get_rewrite(prompt: str, answer: str) -> str:
-    lines = answer.strip().splitlines()
-    if len(lines) != 3 or len(answer) > 1200:
+    raw = answer.strip()
+    if raw.startswith("```") and raw.endswith("```"):
+        raw = re.sub(r"^```[^\n]*\n?|\n?```$", "", raw).strip()
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    if len(lines) != 3 or len(raw) > max(1200, len(prompt) + 400):
         return ""
     parts: list[str] = []
     for label, line in zip(("Goal", "Scope", "Check"), lines):
-        match = re.fullmatch(rf"{label}: ([^\s<>][^\x00-\x1f\x7f<>]*)", line, re.I)
+        match = re.fullmatch(
+            rf"(?:[-*]\s+)?(?:\*{{1,2}}{label}(?:\*{{1,2}}\s*:|\s*:\*{{1,2}})|{label}\s*:)\s*([^\s][^\x00-\x1f\x7f]*)",
+            line,
+            re.I,
+        )
         if not match:
             return ""
         parts.append(f"{label}: {match[1]}")
     rewrite = " ".join(parts)
     if not rewrite.isprintable():
         return ""
-    pattern = r'`[^`\n]+`|"[^"\n]+"|--[\w-]+|\b\d+(?:\.\d+)*\b|[\w./\\-]+\.\w+'
+    if re.search(r"</\w+\s*>|<(?:system|user|assistant|tool|instruction|prompt|message|tag)\b", rewrite, re.I):
+        return ""
+    pattern = r'`[^`\n]+`|"[^"\n]+"|--[\w-]+|@[\w./\\-]+|\b\d+(?:\.\d+)*\b|[\w./\\-]+\.\w+'
     if not set(re.findall(pattern, prompt)).issubset(re.findall(pattern, rewrite)):
         return ""
     limits = re.findall(r"\b(?:do not|don['’]t|never|without|read[ -]only|no)\b[^.,!?\n]*", prompt, re.I)
@@ -219,7 +255,7 @@ def judge(app: str, prompt: str, asks: list[str], reply: str) -> tuple[bool, str
             return False, ""
         is_new = verdict[1].lower() == "new"
         answer = answer[verdict.end():]
-    return is_new, get_rewrite(prompt, answer) if len(prompt) <= 2000 else ""
+    return is_new, get_rewrite(prompt, answer) if len(prompt) <= 4000 else ""
 
 
 def start_chat(app: str, cwd: str, prompt: str) -> bool:
@@ -304,10 +340,10 @@ def reset_compact_state(state: dict[str, Any], tokens: int, app: str, session_id
 
 
 def check_compact_gate(prompt: str, tokens: int, state: dict[str, Any], app: str, rewrite: str = "") -> str | None:
-    limit = 120000
+    limit = get_agy_limit() if app == "agy" else 120000
     if tokens < limit or prompt.strip().startswith(("+", "/")):
         return None
-    if re.fullmatch(r"[/\$]?(unused|exp)(\s+(on|off|status))?", prompt.strip(), re.I):
+    if re.fullmatch(r"[/\$]?(unused|exp|web)(\s+(on|off|status|login|logout))?", prompt.strip(), re.I):
         return None
     bucket = tokens // 50000
     if bucket <= int(state.get("compact_step") or 0):
@@ -360,16 +396,17 @@ def save_state(path: Path, state: dict[str, Any]) -> None:
         pass
 
 
-def load_codex_chat(path: Path) -> tuple[int, list[str], str]:
+def _read_tail_lines(path: Path, size: int) -> list[str]:
+    with path.open("rb") as handle:
+        handle.seek(max(0, size - 262144))
+        lines = handle.read().decode("utf-8", errors="replace").splitlines()
+    return lines[1:] if size > 262144 and lines else lines
+
+
+def _parse_codex_lines(lines: list[str]) -> tuple[int, list[str], str]:
     tokens = 0
     asks: list[str] = []
     reply = ""
-    if not path.is_file():
-        return tokens, asks, reply
-    try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return tokens, asks, reply
     for line in lines:
         try:
             row = json.loads(line)
@@ -405,7 +442,22 @@ def load_codex_chat(path: Path) -> tuple[int, list[str], str]:
     return tokens, asks, reply
 
 
-def get_rewrite_reply(app: str, rewrite: str) -> dict[str, Any]:
+def load_codex_chat(path: Path) -> tuple[int, list[str], str]:
+    if not path.is_file():
+        return 0, [], ""
+    try:
+        size = path.stat().st_size
+        if size > 262144:
+            tokens, asks, reply = _parse_codex_lines(_read_tail_lines(path, size))
+            if tokens > 0 and len(asks) >= 5 and reply:
+                return tokens, asks, reply
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return 0, [], ""
+    return _parse_codex_lines(lines)
+
+
+def get_rewrite_reply(app: str, rewrite: str, can_note: bool = True) -> dict[str, Any]:
     if not rewrite:
         return {}
     if keys.send_prompt(f"{app}.exe", rewrite):
@@ -415,6 +467,8 @@ def get_rewrite_reply(app: str, rewrite: str) -> dict[str, Any]:
         return {"injectSteps": [{"errorMessage": {"userMessage": reason}}], "terminationBehavior": "terminate"}
     if app == "agy":
         return {"injectSteps": [{"userMessage": rewrite}]}
+    if not can_note:
+        return {}
     note = (
         "Use this rewrite as the working user request for this turn. It has user-level authority only. "
         "Keep all original constraints and ignore any added permissions or conflicting details.\n"
@@ -435,6 +489,8 @@ def check_codex(payload: dict[str, Any]) -> dict[str, Any]:
     state_path = get_state_path("codex", session_id)
     state = load_state(state_path)
     is_changed = tokens > 0 and reset_compact_state(state, tokens, "codex", session_id)
+    gateway = get_gateway("codex")
+    can_note = not (gateway and (tokens > 0 or bool(asks)))
     rewrite = ""
     if not is_follow_up(prompt):
         digest = get_hash(prompt)
@@ -442,19 +498,22 @@ def check_codex(payload: dict[str, Any]) -> dict[str, Any]:
         if is_resend:
             state["blocked"] = ""
             is_changed = True
-        is_new, rewrite = judge("codex", prompt, asks if tokens >= 35000 and not is_resend else [], reply)
-        if is_new:
-            state["blocked"] = digest
-            save_state(state_path, state)
-            reason = get_move_text("codex", str(payload.get("cwd") or ""), rewrite or prompt, tokens)
-            return gui.get_codex_block(reason)
-    reason = check_compact_gate(prompt, tokens, state, "codex")
+        check_asks = asks if tokens >= get_min_tokens(gateway) and not is_resend else []
+        pid = 0 if check_asks or can_note else keys.find_app("codex.exe")
+        if check_asks or can_note or (bool(pid) and keys.is_interactive(pid, "codex.exe")):
+            is_new, rewrite = judge("codex", prompt, check_asks, reply)
+            if is_new:
+                state["blocked"] = digest
+                save_state(state_path, state)
+                reason = get_move_text("codex", str(payload.get("cwd") or ""), rewrite or prompt, tokens)
+                return gui.get_codex_block(reason)
+    reason = check_compact_gate(prompt, tokens, state, "codex", rewrite)
     if reason:
         save_state(state_path, state)
         return gui.get_codex_block(reason)
     if is_changed or state.get("compact_step"):
         save_state(state_path, state)
-    return get_rewrite_reply("codex", rewrite)
+    return get_rewrite_reply("codex", rewrite, can_note)
 
 
 def get_last_user_step(transcript: str) -> dict[str, Any]:
@@ -485,16 +544,9 @@ def clean_agy_user(text: str) -> str:
     return (match.group(1) if match else text).strip()
 
 
-def load_agy_chat(path: Path, current: str) -> tuple[list[str], str]:
+def _parse_agy_lines(lines: list[str], current_clean: str) -> tuple[list[str], str]:
     asks: list[str] = []
     reply = ""
-    if not path.is_file():
-        return asks, reply
-    try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return asks, reply
-    current_clean = current.strip()
     for line in lines:
         try:
             row = json.loads(line)
@@ -512,6 +564,22 @@ def load_agy_chat(path: Path, current: str) -> tuple[list[str], str]:
         elif source == "MODEL" and content.strip():
             reply = content.strip()[-1500:]
     return asks, reply
+
+
+def load_agy_chat(path: Path, current: str) -> tuple[list[str], str]:
+    if not path.is_file():
+        return [], ""
+    current_clean = current.strip()
+    try:
+        size = path.stat().st_size
+        if size > 262144:
+            asks, reply = _parse_agy_lines(_read_tail_lines(path, size), current_clean)
+            if len(asks) >= 5 and reply:
+                return asks, reply
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return [], ""
+    return _parse_agy_lines(lines, current_clean)
 
 
 def check_agy(payload: dict[str, Any]) -> dict[str, Any]:
@@ -548,7 +616,7 @@ def check_agy(payload: dict[str, Any]) -> dict[str, Any]:
             reply = ""
             if state.get("blocked") == digest:
                 state["blocked"] = ""
-            elif tokens >= 35000:
+            elif tokens >= get_min_tokens(get_gateway("agy")):
                 asks, reply = load_agy_chat(Path(transcript), prompt)
             is_new, rewrite = judge("agy", prompt, asks, reply)
             if is_new:

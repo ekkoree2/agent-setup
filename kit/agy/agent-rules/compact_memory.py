@@ -2,7 +2,7 @@ import json
 import re
 import sys
 import tempfile
-from collections import Counter
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -22,13 +22,22 @@ def load_state(path: Path) -> int:
         data: Any = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return -1
-    return int(data.get("step") or 0) if isinstance(data, dict) else -1
+    return int(data.get("step") if data.get("step") is not None else -1) if isinstance(data, dict) else -1
 
 
-def save_state(path: Path, step: int) -> None:
+def load_state_size(path: Path) -> int:
+    try:
+        data: Any = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return -1
+    return int(data.get("size") if data.get("size") is not None else -1) if isinstance(data, dict) else -1
+
+
+def save_state(path: Path, step: int, size: int = -1) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"step": step}), encoding="utf-8")
+        body = {"step": step, "size": size} if size >= 0 else {"step": step}
+        path.write_text(json.dumps(body), encoding="utf-8")
     except OSError:
         pass
 
@@ -75,24 +84,30 @@ def get_requests(rows: list[dict[str, Any]]) -> list[str]:
 
 
 def get_tool_parts(rows: list[dict[str, Any]]) -> list[str]:
-    changed: Counter[str] = Counter()
-    read: Counter[str] = Counter()
-    commands: list[str] = []
-    for row in rows:
+    work = recall.Work()
+    pending: deque[str] = deque()
+    for index, row in enumerate(rows):
+        if row.get("type") == "GENERIC" and pending:
+            failed = row.get("status") == "ERROR" or row.get("exit_code") not in (0, None)
+            work.finish(pending.popleft(), str(row.get("content") or ""), failed)
+        if row.get("type") in ("PLANNER_RESPONSE", "CHECKPOINT"):
+            pending.clear()
         calls = row.get("tool_calls")
-        for call in calls if isinstance(calls, list) else []:
+        for num, call in enumerate(calls if isinstance(calls, list) else []):
+            key = f"{index}-{num}"
+            pending.append(key)
             args = call.get("args") if isinstance(call, dict) else None
             if not isinstance(args, dict):
                 continue
             name = call.get("name")
             path = str(args.get("Path") or "")
-            if name in ("edit_file", "write_file") and path:
-                changed[path] += 1
+            if name in ("edit_file", "write_file", "multi_edit_file") and path:
+                work.add(key, "edit", path)
             elif name == "read_file" and path:
-                read[path] += 1
+                work.add(key, "read", path)
             elif name == "run_command" and args.get("CommandLine"):
-                recall.add_command(commands, str(args.get("CommandLine")))
-    return recall.get_work_parts(changed, read, commands)
+                work.add(key, "run", str(args.get("CommandLine")))
+    return work.get_parts()
 
 
 def get_reply_part(rows: list[dict[str, Any]]) -> str:
@@ -130,17 +145,31 @@ def get_reply(payload: dict[str, Any]) -> dict[str, Any]:
         return {}
     full = Path(transcript).with_name("transcript_full.jsonl")
     log = full if full.is_file() else Path(transcript)
+    state_path = get_state_path(conversation_id)
+    saved_step = load_state(state_path)
+    saved_size = load_state_size(state_path)
     try:
+        size = log.stat().st_size
+        if size == saved_size and saved_size >= 0:
+            return {}
+        if saved_size >= 0 and size > saved_size and size - saved_size <= 262144:
+            with log.open("rb") as handle:
+                handle.seek(max(0, saved_size - 64))
+                delta = handle.read().decode("utf-8", errors="replace")
+            if '"CHECKPOINT"' not in delta or get_last_checkpoint(delta) <= saved_step:
+                save_state(state_path, saved_step, size)
+                return {}
         text = log.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return {}
     if '"CHECKPOINT"' not in text:
+        save_state(state_path, saved_step, size)
         return {}
     checkpoint = get_last_checkpoint(text)
-    state_path = get_state_path(conversation_id)
-    if checkpoint < 0 or checkpoint <= load_state(state_path):
+    if checkpoint < 0 or checkpoint <= saved_step:
+        save_state(state_path, saved_step, size)
         return {}
-    save_state(state_path, checkpoint)
+    save_state(state_path, checkpoint, size)
     rows = load_rows(text)
     last = max((int(row.get("step_index") or 0) for row in rows), default=0)
     if last - checkpoint > 40:

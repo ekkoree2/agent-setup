@@ -38,7 +38,8 @@ class FastOff(Step):
             if target is current and not needs_refresh:
                 continue
             if target.is_gateway and not has_gateway_key(self.context, target):
-                yield Result(Status.FAIL, f"{agent.key} stays on {current.title}: no {target.title} api key")
+                need = "login, run: agy web login" if target is Api.WEB else "api key"
+                yield Result(Status.FAIL, f"{agent.key} stays on {current.title}: no {target.title} {need}")
                 continue
             try:
                 switch.turn_off()
@@ -93,12 +94,13 @@ class FastOn(Step):
         if load_json(path) != setup_cmd:
             save_json(path, setup_cmd)
         is_changed = False
-        for api in Api.get_gateways():
+        for api in Api.get_remotes():
             group = [switch for switch in wanted if self.context.apis[switch.agent] is api]
             if not group:
                 continue
             if not has_gateway_key(self.context, api):
-                yield Result(Status.FAIL, f"no {api.title} api key, so its tools stay on your own login")
+                need = "login, run: agy web login" if api is Api.WEB else "api key"
+                yield Result(Status.FAIL, f"no {api.title} {need}, so its tools stay on your own login")
                 continue
             for switch in group:
                 name = switch.agent.key

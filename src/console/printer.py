@@ -5,6 +5,7 @@ import time
 from collections import Counter
 from datetime import datetime
 
+from kit.shared.tokens import Totals
 from src.models import Agent, Context, Mode, Result, Status, UsageSnapshot
 
 
@@ -105,21 +106,19 @@ class Printer:
                 used = self._format_tokens(snap.context_used)
                 limit = self._format_tokens(snap.context_max)
                 print(f"{rail}{self._paint('context', '90')}  {used} / {limit} ({pct}%)  {bar}", flush=True)
-            token_parts = [f"{self._format_tokens(snap.input_tokens)} new input"]
-            if snap.cache_writes:
-                token_parts[0] += f" ({self._format_tokens(snap.cache_writes)} written to cache)"
-            if snap.input_tokens or snap.cached_tokens:
-                total_in = snap.input_tokens + snap.cached_tokens
-                hit = snap.cached_tokens / total_in
-                token_parts.append(f"{self._format_tokens(snap.cached_tokens)} cached ({hit:.1%})")
-            token_parts.append(f"{self._format_tokens(snap.output_tokens)} out")
+            totals = Totals(snap.cached_tokens, snap.input_tokens, snap.output_tokens)
+            token_parts = [totals.get_line()]
             if snap.thinking_tokens > 0:
-                token_parts[-1] += f" ({self._format_tokens(snap.thinking_tokens)} thinking)"
+                token_parts[-1] += f" ({snap.thinking_tokens:,} thinking)"
             if snap.calls > 0:
                 unit = "call" if snap.calls == 1 else "calls"
                 token_parts.append(f"{snap.calls} {unit}")
             sep = self._paint(" · ", "90")
             print(f"{rail}{self._paint('tokens', '90')}   {sep.join(token_parts)}", flush=True)
+            if totals.new or totals.cached:
+                hit = totals.cached / (totals.new + totals.cached)
+                writes = f" ({snap.cache_writes:,} written to cache)" if snap.cache_writes else ""
+                print(f"{rail}{self._paint('input', '90')}    {totals.new:,} new{writes}{sep}{hit:.1%} cached", flush=True)
             total = sum(snap.tool_chars.values())
             if total:
                 top = sorted(snap.tool_chars.items(), key=lambda pair: pair[1], reverse=True)[:3]
@@ -139,21 +138,30 @@ class Printer:
                 print(f"{rail}{self._paint('credits', '90')}  {snap.credits:.2f}", flush=True)
         print(f"\n{self._paint('─' * 64, '90')}", flush=True)
 
-    def ask_after(self, mode: Mode, has_kept: bool, is_forced: bool) -> str:
+    def ask_after(self, mode: Mode, has_kept: bool, is_forced: bool, is_quick: bool = False) -> str:
         options: list[tuple[str, str, str]] = []
-        if mode is Mode.PREVIEW:
-            options.append(("a", "apply", "apply"))
+        if is_quick:
+            options.append(("enter", "close", "quit"))
             if has_kept and not is_forced:
-                options.append(("f", "apply with force", "force"))
-        elif mode is Mode.SETUP and has_kept and not is_forced:
-            options.append(("f", "re-run with force", "force"))
-        elif mode is Mode.USAGE:
-            options.append(("r", "refresh", "refresh"))
-        options.append(("enter", "back to menu", "menu"))
-        options.append(("q", "quit", "quit"))
+                options.append(("f", "re-run with force", "force"))
+            options.append(("m", "menu", "menu"))
+        else:
+            if mode is Mode.PREVIEW:
+                options.append(("a", "apply", "apply"))
+                if has_kept and not is_forced:
+                    options.append(("f", "apply with force", "force"))
+            elif mode is Mode.SETUP and has_kept and not is_forced:
+                options.append(("f", "re-run with force", "force"))
+            elif mode is Mode.USAGE:
+                options.append(("r", "refresh", "refresh"))
+            options.append(("enter", "back to menu", "menu"))
+            options.append(("q", "quit", "quit"))
         parts = [f"{self._paint(f'[{key}]', '36')} {self._paint(label, '97')}" for key, label, _ in options]
         print(f"\n  {'   '.join(parts)}", flush=True)
         allowed = {key: target for key, _, target in options if len(key) == 1}
+        default = "quit" if is_quick else "menu"
+        while msvcrt.kbhit():
+            msvcrt.getwch()
         while True:
             key = msvcrt.getwch()
             if key in ("\x00", "\xe0"):
@@ -162,7 +170,11 @@ class Printer:
             low = key.lower()
             if low in allowed:
                 return allowed[low]
-            if key in ("\r", "\n", "\x1b", " ") or low == "b":
+            if key in ("\r", "\n", "\x1b", " "):
+                return default
+            if is_quick and low == "q":
+                return "quit"
+            if not is_quick and low == "b":
                 return "menu"
             if key == "\x03":
                 return "quit"

@@ -23,6 +23,9 @@ exit /b 1
 :run
 "%py%" -B main.py %*
 set "code=%errorlevel%"
-if not "%~1"=="" pause
-if "%~1"=="" if not "%code%"=="0" pause
+if not "%code%"=="0" goto pause_exit
+if "%~1"=="" exit /b 0
+if /i "%~1"=="menu" exit /b 0
+:pause_exit
+pause
 exit /b %code%

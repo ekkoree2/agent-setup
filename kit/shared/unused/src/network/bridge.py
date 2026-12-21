@@ -111,7 +111,7 @@ class Relay(BaseHTTPRequestHandler):
     def _ask_web(self, web: Web, name: str, body: dict[str, Any], is_stream: bool) -> None:
         model = WebModel.from_key(self.server.get_model(name))
         try:
-            reply, notes = web.ask(model, to_chat(model.key, body, False, self.server.config.output))
+            reply, notes = web.ask(model, to_chat(model.key, body, False, self.server.config.get_output(model.key)))
         except (QuotaError, BlockedError) as error:
             if not self.server.backup:
                 raise
@@ -132,7 +132,7 @@ class Relay(BaseHTTPRequestHandler):
         self._write(get_chunk([{"text": f"{text}\n", "thought": True}]))
 
     def _relay(self, model: str, body: dict[str, Any], is_stream: bool, route: Route | None = None) -> None:
-        output = (route[1] if route else self.server.config).output
+        output = (route[1] if route else self.server.config).get_output(model)
         with self.server.load_reply(to_chat(model, body, is_stream, output), route) as reply:
             if not is_stream:
                 self._send(200, to_gemini(json.load(reply)))

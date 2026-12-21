@@ -39,13 +39,17 @@ class Agy(Launcher):
             "conversations",
             "help",
             "install",
+            "login",
+            "logout",
             "mcp",
             "mic-serve",
             "models",
             "plugin",
             "plugins",
             "remote-control",
+            "server",
             "update",
+            "usage",
             "--help",
             "-h",
             "--version",
@@ -54,13 +58,13 @@ class Agy(Launcher):
         return is_login or (bool(arguments) and arguments[0] in local)
 
     def get_command(self, program: str) -> list[str]:
-        label = self.config.models[self.config.model]
+        label = self.config.models.get(self.config.model, self.config.model)
         models = {
             text: {
                 "modelName": f"{self.gateway.prefix}{model}",
                 "label": text,
-                "maxTokens": self.config.context,
-                "maxOutputTokens": self.config.output,
+                "maxTokens": self.config.get_context(model),
+                "maxOutputTokens": self.config.get_output(model),
             }
             for model, text in self.config.models.items()
         }
@@ -72,7 +76,8 @@ class Agy(Launcher):
         threading.Thread(target=self.bridge.serve_forever, daemon=True).start()
         if self.is_gui:
             return [program, *self.arguments, "--cli_dir_name", self.overlay.parent.name]
-        return [program, "--settings", str(self.overlay), "--model", label, *self.arguments]
+        extra = [] if any(part in ("--server", "--no-server") for part in self.arguments) else ["--no-server"]
+        return [program, *extra, "--settings", str(self.overlay), "--model", label, *self.arguments]
 
     def get_env(self, env: dict[str, str]) -> dict[str, str]:
         clean = {name: value for name, value in env.items() if name not in ("GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI")}

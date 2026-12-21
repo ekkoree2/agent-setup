@@ -87,6 +87,19 @@ def to_int(value: Any) -> int | None:
         return None
 
 
+def is_secret_path(target: Path) -> bool:
+    candidates = [target]
+    try:
+        candidates.append(target.resolve())
+    except OSError:
+        pass
+    for item in candidates:
+        parts = [part.lower() for part in item.parts]
+        if item.name.lower() == ".env" or any(part in ("secrets", ".secrets") for part in parts[:-1]):
+            return True
+    return False
+
+
 def is_media(target: Path) -> bool:
     return target.suffix.lower() in (
         ".png",
@@ -154,10 +167,11 @@ def get_read_plan(
     is_bounded = start is not None and end is not None
     req_hi = max(lo, end) if end is not None else lo + 799
     hard_limit = 200 if is_bounded else 80
-    byte_limit = 5000 if is_bounded else 3200
+    byte_limit = 4000 if is_bounded else 3200
     if budget:
         hard_limit = budget.scale(fill, 400, 200) if is_bounded else budget.scale(fill, 120, 80)
-        byte_limit = budget.scale(fill, 7500, 5000) if is_bounded else budget.scale(fill, 4800, 3200)
+        byte_limit = budget.scale(fill, 6000, 4000) if is_bounded else budget.scale(fill, 4000, 3200)
+    preview_bytes = byte_limit - 1000 if start is None and end is None else byte_limit
     line_num = 0
     in_bytes = 0
     cap_hi = 0
@@ -181,9 +195,9 @@ def get_read_plan(
                     if in_bytes >= 46080:
                         break
                     continue
-                if count <= hard_limit and in_bytes <= byte_limit:
+                if count <= hard_limit and in_bytes <= preview_bytes:
                     cap_hi = line_num
-                elif count > hard_limit + 100 or in_bytes > byte_limit + 4000:
+                elif count > hard_limit + 100 or in_bytes > byte_limit + 1200:
                     has_more = True
                     break
     except OSError:
@@ -201,12 +215,17 @@ def get_read_plan(
     return (lo, hi, 0), overwrite, None
 
 
-def is_covered(prev: list[int], req: tuple[int, int, int]) -> bool:
-    prev_lo, prev_hi, prev_off = prev[0], prev[1], prev[2]
-    req_lo, req_hi, req_off = req
-    if req_off > 0 or prev_off > 0 or prev_lo == 0 or req_lo == 0:
-        return prev_lo == req_lo and prev_hi == req_hi and prev_off == req_off
-    return prev_lo <= req_lo and req_hi <= prev_hi
+def get_seen_end(spans: list[list[int]], span: tuple[int, int, int]) -> int:
+    lo, hi, offset = span
+    if offset:
+        return hi if any(item[:3] == list(span) for item in spans) else -1
+    end = lo - 1
+    for start, stop, byte, _ in sorted(spans):
+        if start > end + 1:
+            break
+        if start > 0 and not byte:
+            end = max(end, stop)
+    return min(end, hi)
 
 
 def get_reply(raw: str) -> dict[str, Any]:
@@ -228,6 +247,8 @@ def get_reply(raw: str) -> dict[str, Any]:
     if not isinstance(raw_path, str) or not raw_path.strip():
         return {"decision": "ask"}
     target = Path(raw_path)
+    if is_secret_path(target):
+        return {"decision": "deny", "reason": "Blocked reading secret file (.env / secrets); ask the user if needed."}
     if not target.is_file():
         return {"decision": "ask"}
     conversation_id = str(data.get("conversationId") or "")
@@ -259,36 +280,35 @@ def get_reply(raw: str) -> dict[str, Any]:
         prev_max = int(cache.get("max_step") or 0)
         if cache.get("version") != 3 or prev_max - step_idx > 16:
             cache = {"version": 3, "max_step": step_idx, "transcript_offset": 0, "files": {}}
-        if has_new_checkpoint(transcript, cache):
-            cache["files"] = {}
         cache["max_step"] = max(int(cache.get("max_step") or 0), step_idx)
         files: dict[str, Any] = cache.setdefault("files", {})
+        if has_new_checkpoint(transcript, cache):
+            for saved in files.values():
+                saved["warned"] = ""
         key = str(target.resolve()).lower()
         entry = files.get(key)
         if not isinstance(entry, dict) or entry.get("mtime") != stat.st_mtime_ns or entry.get("size") != stat.st_size:
             entry = {"mtime": stat.st_mtime_ns, "size": stat.st_size, "last_step": step_idx, "spans": [], "warned": ""}
         fresh_spans: list[list[int]] = []
         for item in entry.get("spans") or []:
-            if isinstance(item, list) and len(item) == 4 and -16 <= step_idx - int(item[3]) <= 200:
+            if isinstance(item, list) and len(item) == 4 and step_idx - int(item[3]) >= -16:
                 fresh_spans.append([int(x) for x in item])
         span_len = span[1] - span[0] + 1 if span[0] > 0 and span[1] >= span[0] else 0
-        is_big_span = span_len >= 60 or span[2] > 0
-        if is_big_span:
-            for prev in fresh_spans:
-                if is_covered(prev, span):
-                    tag = f"{span[0]}-{span[1]}-{span[2]}"
-                    if entry.get("warned") == tag:
-                        entry["warned"] = ""
-                        break
+        if span_len >= 40 or span[2] > 0:
+            end = get_seen_end(fresh_spans, span)
+            tag = f"{span[0]}-{args.get('EndLine') or 0}-{span[2]}"
+            seen = end - span[0] + 1
+            if end == span[1] or (args.get("EndLine") is None and seen >= 40):
+                if entry.get("warned") != tag:
                     entry["warned"] = tag
-                    entry["spans"] = fresh_spans[-16:]
-                    entry["last_step"] = step_idx
-                    files[key] = entry
                     save_cache(cache_path, cache)
                     return {
                         "decision": "deny",
-                        "reason": f"Already read lines {span[0]}-{span[1]} of this unchanged file earlier in this session; reuse it from context, pass a different StartLine/EndLine, or retry once if you really need it.",
+                        "reason": f"Already read lines {span[0]}-{end} of this unchanged file. Use the summary, request just the missing lines with StartLine/EndLine, or retry once if needed.",
                     }
+            elif seen >= 40 and is_capped and not span[2]:
+                span = (end + 1, span[1], 0)
+                overwrite = {"StartLine": span[0], "EndLine": span[1]}
         entry["warned"] = ""
         fresh_spans.append([span[0], span[1], span[2], step_idx])
         entry["spans"] = fresh_spans[-16:]

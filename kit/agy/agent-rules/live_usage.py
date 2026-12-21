@@ -73,18 +73,16 @@ def get_reply(raw: str) -> dict[str, Any]:
     if ctx < 100_000 or (prev_ctx >= 100_000 and ctx < prev_ctx - 25_000):
         warned = []
     state["ctx"] = ctx
-    mark = next((limit for limit in (185_000, 150_000, 120_000) if ctx >= limit and limit not in warned), 0)
-    if not mark:
+    limit = budget.get_agy_limit()
+    if ctx < limit or limit in warned:
         state["warned"] = warned
         save_state(state_path, state)
         return {}
-    warned = sorted({*warned, *(limit for limit in (120_000, 150_000, 185_000) if limit <= mark)})
-    state["warned"] = warned
+    state["warned"] = [limit]
     save_state(state_path, state)
-    note = "Approaching 200k 2x cost tier; " if mark >= 185_000 else ""
     line = (
         f"[Usage] Context hit {format_tokens(ctx)}. "
-        f"{note}Finish the current step and end the turn. The chat compacts itself on the next message."
+        "Finish the current step and end the turn. The chat compacts itself on the next message."
     )
     return {
         "injectSteps": [

@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from src.exceptions import SetupError
 from src.models import Agent, Api
 from src.switches.base import Switch
 from src.utils import load_json, restore_keys, save_bytes, save_json
@@ -40,7 +41,7 @@ class ClaudeSwitch(Switch):
         wrote = self._build(api, gateway)
         saved = load_json(self.get_pick(api))
         model = str(saved.get("model") or "")
-        if model == "opusplan" or model in gateway.get("models", {}):
+        if model in gateway.get("models", {}):
             wrote["model"] = model
             effort = str(saved.get("effort") or "")
             if effort == "max":
@@ -79,11 +80,13 @@ class ClaudeSwitch(Switch):
         self.record.unlink()
 
     def _build(self, api: Api, gateway: dict[str, Any]) -> dict[str, Any]:
-        model: str = gateway["model"]
-        smart: str = gateway["smart"]
-        plan = f"{gateway['models'][smart]} thinks, {gateway['models'][model]} builds"
-        options: list[dict[str, str]] = [{"model": "opusplan", "label": plan, "description": api.title}]
-        for name, label in gateway["models"].items():
+        models: dict[str, str] = gateway.get("models", {})
+        model = str(gateway.get("model") or "")
+        smart = str(gateway.get("smart") or "")
+        if not models or model not in models or smart not in models:
+            raise SetupError(f"no {api.title} models found")
+        options: list[dict[str, str]] = []
+        for name, label in models.items():
             option = {"model": name, "label": label, "description": api.title}
             if not name.startswith("claude-"):
                 option["behavesAs"] = "claude-opus-4-7"
@@ -109,7 +112,7 @@ class ClaudeSwitch(Switch):
             **gateway.get("claude_env", {}),
         }
         return {
-            "model": "opusplan",
+            "model": model,
             "apiKeyHelper": f'"{Path(sys.executable).as_posix()}" -B "{self.tool.as_posix()}" key {api.key}',
             "env": env,
             "modelPicker": {"replaceBuiltInOptions": True, "options": options},

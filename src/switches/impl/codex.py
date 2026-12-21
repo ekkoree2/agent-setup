@@ -60,6 +60,54 @@ class CodexSwitch(Switch):
         self.context.backup.save(self.config)
         save_bytes(self.config, own.encode("utf-8"))
         self.record.unlink()
+        self.add_commands()
+
+    def add_commands(self) -> bool:
+        if self.is_on():
+            return False
+        text = load_text(self.config)
+        toml = Toml(text)
+        path = self.get_catalog(Api.OWN)
+        value = json.dumps(path.as_posix())
+        if toml.get("", "model_catalog_json") not in (None, value):
+            return False
+        models = [
+            {
+                **{key: value for key, value in model.items() if key != "tool_mode"},
+                **({"use_responses_lite": False} if model.get("tool_mode") == "code_mode_only" else {}),
+                "service_tiers": [*(model.get("service_tiers") or []), *self._get_commands(Api.OWN)],
+            }
+            for model in self._get_bundled()
+        ]
+        if not models:
+            return False
+        is_new = load_json(path) != {"models": models} or toml.get("", "model_catalog_json") is None
+        if not is_new or self.context.is_preview:
+            return is_new
+        save_json(path, {"models": models})
+        toml.set("", "model_catalog_json", value)
+        if toml.get_text() != text:
+            self.context.backup.save(self.config)
+            save_bytes(self.config, toml.get_text().encode("utf-8"))
+        return True
+
+    def _get_commands(self, current: Api) -> list[dict[str, str]]:
+        commands = [
+            {
+                "id": "own" if api is current else api.key,
+                "name": api.key,
+                "description": "go back to your own login" if api is current else f"switch to {api.title}",
+            }
+            for api in sorted((Api.UNUSED, Api.EXP), key=lambda api: api is not current)
+        ]
+        name = "standard" if current is Api.OWN else f"on-{current.key}"
+        return [{"id": "default", "name": name, "description": f"stay on {current.title}"}, *commands]
+
+    def _get_bundled(self) -> list[dict[str, Any]]:
+        program = shutil.which("codex")
+        if not program:
+            raise SetupError("codex not found")
+        return load_output([program, "debug", "models", "--bundled"]).get("models", [])
 
     def _build(
         self,
@@ -74,6 +122,8 @@ class CodexSwitch(Switch):
             effort = '"medium"'
         servers: list[str] = re.findall(r"(?m)^\[mcp_servers\.([\w-]+)\]", text)
         arguments = ["-B", self.tool.as_posix(), "key", api.key]
+        base = str(gateway["url"]).rstrip("/")
+        base_url = base if base.endswith("/v1") else f"{base}/v1"
         values: dict[str, dict[str, Any]] = {
             "": {
                 "model_provider": api.key,
@@ -81,15 +131,17 @@ class CodexSwitch(Switch):
                 "review_model": gateway["smart"],
                 "model_catalog_json": catalog.as_posix(),
                 "web_search": "disabled",
+                "service_tier": "default",
             },
             f"model_providers.{api.key}": {
                 "name": api.title,
-                "base_url": f"{gateway['url']}/v1",
+                "base_url": base_url,
                 "wire_api": "responses",
             },
             f"model_providers.{api.key}.auth": {"command": Path(sys.executable).as_posix(), "args": arguments},
             "agents": {"enabled": False},
-            "features": {"apps": False, "multi_agent_v2": False},
+            "features": {"apps": False, "multi_agent_v2": False, "goals": False},
+            "tools.experimental_request_user_input": {"enabled": False},
             "mcp_servers.codex_tui": {"command": "cmd", "enabled": False},
             **{f"mcp_servers.{server}": {"enabled": False} for server in servers},
         }
@@ -101,10 +153,10 @@ class CodexSwitch(Switch):
         return [*wanted, ("", "model_reasoning_effort", effort)]
 
     def _get_catalog(self, api: Api, gateway: dict[str, Any]) -> list[dict[str, Any]]:
-        program = shutil.which("codex")
-        if not program:
-            raise SetupError("codex not found")
-        bundled: list[dict[str, Any]] = load_output([program, "debug", "models", "--bundled"]).get("models", [])
+        models: dict[str, str] = gateway.get("models", {})
+        if not models:
+            raise SetupError(f"no {api.title} models found")
+        bundled = self._get_bundled()
         template: dict[str, Any] | None = next(
             (
                 model
@@ -135,10 +187,19 @@ class CodexSwitch(Switch):
             "max_context_window": gateway["context"],
             "upgrade": None,
             "availability_nux": None,
-            "service_tiers": [],
+            "service_tiers": self._get_commands(api),
             "additional_speed_tiers": [],
         }
+        contexts: dict[str, int] = gateway.get("contexts", {})
         return [
-            {**shared, "slug": model, "display_name": label, "description": f"{label} on {api.title}", "priority": order}
-            for order, (model, label) in enumerate(gateway["models"].items())
+            {
+                **shared,
+                "slug": model,
+                "display_name": label,
+                "description": f"{label} on {api.title}",
+                "priority": order,
+                "context_window": contexts.get(model, gateway["context"]),
+                "max_context_window": contexts.get(model, gateway["context"]),
+            }
+            for order, (model, label) in enumerate(models.items())
         ]

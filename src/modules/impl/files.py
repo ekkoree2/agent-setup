@@ -14,10 +14,10 @@ class Item(Enum):
     KARPATHY = (".agent-setup/hooks/karpathy.txt", "shared/karpathy.txt", "", (Agent.CLAUDE, Agent.CODEX, Agent.AGY), True, True)
     KEYS = (".agent-setup/hooks/keys.py", "shared/keys.py", "", (Agent.CLAUDE, Agent.CODEX, Agent.AGY), True, True)
     GUI = (".agent-setup/hooks/gui.py", "shared/gui.py", "", (Agent.CLAUDE, Agent.CODEX, Agent.AGY), True, True)
-    BUDGET = (".agent-setup/hooks/budget.py", "shared/budget.py", "", (Agent.CODEX, Agent.AGY), True, True)
-    CHECKS = (".agent-setup/hooks/checks.py", "shared/checks.py", "", (Agent.CODEX, Agent.AGY), True, True)
+    BUDGET = (".agent-setup/hooks/budget.py", "shared/budget.py", "", (Agent.CLAUDE, Agent.CODEX, Agent.AGY), True, True)
+    CHECKS = (".agent-setup/hooks/checks.py", "shared/checks.py", "", (Agent.CLAUDE, Agent.CODEX, Agent.AGY), True, True)
     TOKENS = (".agent-setup/hooks/tokens.py", "shared/tokens.py", "", (Agent.CLAUDE, Agent.CODEX, Agent.AGY), True, True)
-    RECALL = (".agent-setup/hooks/recall.py", "shared/recall.py", "", (Agent.CODEX, Agent.AGY), True, True)
+    RECALL = (".agent-setup/hooks/recall.py", "shared/recall.py", "", (Agent.CLAUDE, Agent.CODEX, Agent.AGY), True, True)
     CONTEXT = (".agent-setup/hooks/claude_context.py", "shared/claude_context.py", "", (Agent.CLAUDE, Agent.CODEX, Agent.AGY), True, True)
     CONTEXT_DATA = (".agent-setup/hooks/context_data.py", "shared/context_data.py", "", (Agent.CLAUDE, Agent.CODEX, Agent.AGY), True, True)
     CODEX_AGENTS = (".codex/agents", "codex/agents", ".codex", (Agent.CODEX,), True, True)
@@ -45,8 +45,11 @@ class Item(Enum):
 
 class Gone(Enum):
     AGY_RULES = (".gemini/config/plugins/agent-rules/rules", (Agent.AGY,), "hooks do this now")
+    AGY_EFFORT_FIT = (".gemini/config/plugins/agent-rules/effort_fit.py", (Agent.AGY,), "effort-fit was removed")
+    AGY_EFFORT_FIT_JUDGE = (".gemini/config/plugins/agent-rules/agents/effort-fit-judge.md", (Agent.AGY,), "effort-fit was removed")
     CODEX_CONTEXT = (".codex/claude_context.py", (Agent.CODEX,), "hooks do this now")
     CLAUDE_RULES = (".claude/CLAUDE.md", (Agent.CLAUDE,), "the context hook injects it now")
+    CLAUDE_EFFORT_FIT = (".claude/mods/effort-fit", (Agent.CLAUDE,), "effort-fit was removed")
     MEMORY = (".claude/projects/*-agent-setup/memory", (Agent.CLAUDE,), "the context hook injects it now")
 
     def __init__(self, live: str, agents: tuple[Agent, ...], note: str) -> None:

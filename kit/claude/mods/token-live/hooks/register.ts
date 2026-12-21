@@ -4,14 +4,8 @@ type Totals = { cached: number; new: number; out: number };
 
 type Chat = { log: string; totals: Totals };
 
-function getShort(amount: number): string {
-    if (amount >= 999_500) {
-        return `${(amount / 1_000_000).toFixed(1)}M`;
-    }
-    if (amount >= 9_950) {
-        return `${(amount / 1000).toFixed(0)}k`;
-    }
-    return amount >= 1000 ? `${(amount / 1000).toFixed(1)}k` : `${amount}`;
+function getCount(amount: number): string {
+    return amount.toLocaleString("en-US");
 }
 
 async function loadTotals($: EngineInterface, path: string): Promise<Totals> {
@@ -28,7 +22,8 @@ async function loadTotals($: EngineInterface, path: string): Promise<Totals> {
 
 function show($: EngineInterface, chat: Chat): void {
     const { cached, new: fresh, out } = chat.totals;
-    $.ui.status(cached + fresh + out === 0 ? undefined : `${getShort(cached)} cached · ${getShort(fresh)} in · ${getShort(out)} out`);
+    const input = cached + fresh;
+    $.ui.status(input + out === 0 ? undefined : `${getCount(input + out)} total · ${getCount(input)} in (${getCount(cached)} cached) · ${getCount(out)} out`);
 }
 
 async function load($: EngineInterface, chat: Chat): Promise<void> {
@@ -42,9 +37,9 @@ async function load($: EngineInterface, chat: Chat): Promise<void> {
 }
 
 function add(totals: Totals, usage: TurnUsage): void {
-    totals.cached += usage.cache_read_input_tokens;
-    totals.new += usage.input_tokens + usage.cache_creation_input_tokens;
-    totals.out += usage.output_tokens;
+    totals.cached += usage.cache_read_input_tokens ?? 0;
+    totals.new += (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
+    totals.out += usage.output_tokens ?? 0;
 }
 
 export const register: Register = (on) => {

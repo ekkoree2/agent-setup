@@ -2,6 +2,7 @@ import subprocess
 import sys
 from collections.abc import Iterator
 
+from kit.shared.unused.src.network.catalog import find_key, load_gateway_config, load_prefs, save_prefs
 from src.exceptions import SetupError
 from src.models import Agent, Api, Context, Result, Status
 from src.modules.base import Step
@@ -27,6 +28,8 @@ def sync_unused_files(context: Context) -> None:
         data = from_kit((source / part).read_bytes(), context.home)
         if not dest.is_file() or dest.read_bytes() != data:
             save_bytes(dest, data)
+    for stale in ("config.json", "exp.json"):
+        (target / stale).unlink(missing_ok=True)
 
 
 def has_gateway_key(context: Context, api: Api, can_ask: bool = True) -> bool:
@@ -54,9 +57,27 @@ class Gateway(Step):
             wanted_smart = self.context.pick.gateway_smarts.get(api)
             if not wanted_model and not wanted_smart:
                 continue
-            path = self.context.kit / "shared" / "unused" / api.config
-            config = load_json(path)
-            models: dict[str, str] = config.get("models", {})
+            url = api.get_url()
+            key, _ = find_key(self.context.home, api.key_file, api.env_key, api is Api.UNUSED, url)
+            if not key and not self.context.is_preview:
+                has_gateway_key(self.context, api)
+                key, _ = find_key(self.context.home, api.key_file, api.env_key, api is Api.UNUSED, url)
+            try:
+                config = load_gateway_config(
+                    self.context.home,
+                    api.key,
+                    url,
+                    key,
+                    api.context,
+                    api.output,
+                    max_age=0,
+                    should_cache=not self.context.is_preview,
+                )
+            except ValueError as error:
+                raise SetupError(str(error)) from error
+            models: dict[str, str] = config["models"]
+            defaults: dict[str, str] = config.get("defaults", {})
+            prefs = load_prefs(self.context.home, api.key)
             is_changed = False
             for field, label, picked in (
                 ("model", f"{api.key} everyday model", wanted_model),
@@ -71,14 +92,14 @@ class Gateway(Step):
                     yield Result(Status.OK, f"{label} = {models[picked]}")
                     continue
                 old_label = models.get(old, old or "none")
-                config[field] = picked
+                if picked == defaults.get(field):
+                    prefs.pop(field, None)
+                else:
+                    prefs[field] = picked
                 is_changed = True
                 yield Result(Status.SET, f"{label}: {old_label} -> {models[picked]}")
             if is_changed and not self.context.is_preview:
-                save_json(path, config)
-                live = self.context.state / "unused" / api.config
-                if live.parent.is_dir():
-                    save_json(live, config)
+                save_prefs(self.context.home, api.key, prefs)
 
 
 class SwitchOff(Step):
@@ -98,7 +119,8 @@ class SwitchOff(Step):
                     yield Result(Status.SET, f"{name} would go back to your own login")
                 continue
             if self.should_check_key and target.is_gateway and not has_gateway_key(self.context, target):
-                yield Result(Status.FAIL, f"{name} stays on {current.title}: no {target.title} api key")
+                need = "login, run: agy web login" if target is Api.WEB else "api key"
+                yield Result(Status.FAIL, f"{name} stays on {current.title}: no {target.title} {need}")
                 self.context.apis.pop(switch.agent, None)
                 continue
             try:
@@ -113,6 +135,7 @@ class SwitchOff(Step):
         state = self.context.state
         old = [state / "bin" / f"{agent.key}-unused.cmd" for agent in Agent]
         old.extend(state / "unused" / "src" / "modules" / "impl" / f"{name}.py" for name in ("claude", "codex"))
+        old.extend(state / "unused" / name for name in ("config.json", "exp.json"))
         for path in old:
             if not path.is_file():
                 continue

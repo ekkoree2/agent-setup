@@ -14,16 +14,18 @@ from unittest.mock import patch
 from kit.shared import budget, keys
 
 with patch.object(sys, "path", sys.path.copy()), patch.dict(sys.modules, budget=budget, keys=keys):
-    for name in [name for name in sys.modules if name == "src" or name.startswith("src.")]:
+    for name in [name for name in sys.modules if name in ("src", "main") or name.startswith("src.")]:
         del sys.modules[name]
-    for folder in ("kit/shared/unused", "kit/shared"):
+    for folder in ("kit/shared", "kit/shared/unused"):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / folder))
     import gui
+    import main as unused_main
     from src.chats.impl.agy import AgyChat
     from src.chats.impl.codex import CodexChat
     from src.exceptions import BlockedError, LoginError, QuotaError
     from src.models import Config, Gateway, WebModel
     from src.network.bridge import Bridge
+    from src.network.browser import Browser
     from src.network.prompt import get_calls, get_prompt, get_reply
     from src.network.web import Web, get_error, get_texts
     from src.storage.cookies import Cookies
@@ -131,6 +133,9 @@ TOOLS: list[dict[str, Any]] = [
 
 class WebTest(unittest.TestCase):
     def setUp(self) -> None:
+        guard = patch.object(Browser, "is_main_open", return_value=False)
+        guard.start()
+        self.addCleanup(guard.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home: Path = Path(temp.name)
@@ -291,6 +296,46 @@ class WebTest(unittest.TestCase):
             self.assertTrue(Gateway.UNUSED.fits("codex"))
             chat = AgyChat(self.home, {"invocationNum": 0, "lastUserInput": "/web maybe"})
             self.assertIn("/web login", json.dumps(chat.get_reply()))
+
+    def test_web_judge_uses_backup_or_web_flash(self) -> None:
+        backup = GatewayServer()
+        start(backup)
+        self.addCleanup(backup.server_close)
+        self.addCleanup(backup.shutdown)
+        web_config = Config(self.google.url, "flash", "pro", 128000, 65536, {}, {"flash": "Flash"}, "flash", ["unused"])
+        backup_config = Config(backup.url, "glm", "kimi", 128000, 16384, {}, {"glm": "GLM"}, "test-judge")
+        payload = type("Stdin", (), {"buffer": type("Buf", (), {"read": lambda self: b"fix parser"})()})()
+
+        def make_web(home: Path, config: Config) -> Web:
+            web = Web(home, config)
+            web.rotate_url = f"{self.google.url}/RotateCookies"
+            return web
+
+        with (
+            patch.object(unused_main, "load_config", return_value=web_config),
+            patch.object(unused_main, "get_backup", return_value=(Gateway.UNUSED, backup_config, "key")),
+            patch.object(unused_main.sys, "stdin", payload),
+        ):
+            self.assertEqual(unused_main.get_verdict(self.home, Gateway.WEB), "hello from backup")
+            self.assertEqual(backup.models[-1], "test-judge")
+
+        self.google.reply = "goal: Fix parser\nscope: Parser only\ncheck: Tests pass"
+        with (
+            patch.object(unused_main, "load_config", return_value=web_config),
+            patch.object(unused_main, "get_backup", return_value=None),
+            patch.object(unused_main, "Web", side_effect=make_web),
+            patch.object(unused_main.sys, "stdin", payload),
+        ):
+            self.assertIn("Fix parser", unused_main.get_verdict(self.home, Gateway.WEB))
+            self.assertEqual(self.google.modes[-1], 1)
+
+        Cookies(self.home).clear()
+        with (
+            patch.object(unused_main, "load_config", return_value=web_config),
+            patch.object(unused_main, "get_backup", return_value=None),
+            patch.object(unused_main.sys, "stdin", payload),
+        ):
+            self.assertEqual(unused_main.get_verdict(self.home, Gateway.WEB), "")
 
 
 if __name__ == "__main__":

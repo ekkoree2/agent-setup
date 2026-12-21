@@ -1,8 +1,10 @@
 import json
+import os
 import re
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path.home() / ".agent-setup" / "hooks"))
 try:
@@ -45,7 +47,14 @@ def has_budget_note(prompt: str) -> bool:
     )
 
 
+def is_gateway() -> bool:
+    host = urlsplit(os.environ.get("GOOGLE_GEMINI_BASE_URL", "").strip()).hostname
+    return (host or "").lower() in ("127.0.0.1", "localhost", "::1")
+
+
 def pick_model(kind: str, role: str, prompt: str) -> str:
+    if kind == "advisor":
+        return "pro"
     if kind != "research":
         return ""
     if is_lite_task(role, prompt):
@@ -53,7 +62,7 @@ def pick_model(kind: str, role: str, prompt: str) -> str:
     return "flash"
 
 
-def update_item(item: dict[str, Any], cap: int) -> dict[str, Any] | None:
+def update_item(item: dict[str, Any], cap: int, gateway: bool = False) -> dict[str, Any] | None:
     kind = str(item.get(get_key(item, ("TypeName", "typeName", "type_name")), ""))
     if kind == "image-generator":
         return None
@@ -64,9 +73,13 @@ def update_item(item: dict[str, Any], cap: int) -> dict[str, Any] | None:
     prompt_key = get_key(item, ("Prompt", "prompt"))
     prompt = str(item.get(prompt_key, ""))
     picked = pick_model(kind, role, prompt)
+    if gateway and picked in ("flash", "flash_lite"):
+        picked = ""
     if (not model or model == "inherit") and picked:
         changes[model_key] = picked
-    elif model == "flash" and picked == "flash_lite":
+    elif gateway and isinstance(model, str) and model.strip().lower() in ("flash", "flash_lite"):
+        changes[model_key] = "inherit"
+    elif not gateway and model == "flash" and picked == "flash_lite":
         changes[model_key] = picked
     if prompt and not has_budget_note(prompt):
         changes[prompt_key] = f"{prompt}\n\n[Budget: keep the final reply under {cap} chars; use compact bullets with exact paths and line numbers, no raw file dumps.]"
@@ -91,11 +104,12 @@ def get_reply(raw: str) -> dict[str, Any]:
     if not isinstance(args, dict):
         return {"decision": "allow"}
     cap = budget.scale(budget.get_agy_fill(data), 3500, 1500) if budget else 2000
+    gateway = is_gateway()
     if isinstance(args.get("Subagents"), list):
         items: list[Any] = []
         is_changed = False
         for entry in args["Subagents"]:
-            updated = update_item(entry, cap) if isinstance(entry, dict) else None
+            updated = update_item(entry, cap, gateway) if isinstance(entry, dict) else None
             if updated is not None:
                 items.append(updated)
                 is_changed = True
@@ -104,7 +118,7 @@ def get_reply(raw: str) -> dict[str, Any]:
         if is_changed:
             return {"decision": "allow", "overwrite": {"Subagents": items}}
         return {"decision": "allow"}
-    updated = update_item(args, cap)
+    updated = update_item(args, cap, gateway)
     if updated is None:
         return {"decision": "allow"}
     overwrite = {key: value for key, value in updated.items() if args.get(key) != value}

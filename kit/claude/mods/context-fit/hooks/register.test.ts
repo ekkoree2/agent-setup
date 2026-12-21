@@ -186,7 +186,7 @@ test("trims wide minified reads that exceed char cap", async ($, on) => {
     expect((ran.context ?? []).join(" ")).toContain("context-fit:");
 });
 
-test("deduplicates unchanged re-reads, allows retry, and invalidates on edit, stat change, and compact", async ($, on) => {
+test("keeps unchanged ranges through compact, allows retry, and resets on edit or stat change", async ($, on) => {
     const limits: (number | undefined)[] = [];
     let mtimeMs = 1000;
     setUsage(on, 20000);
@@ -216,8 +216,22 @@ test("deduplicates unchanged re-reads, allows retry, and invalidates on edit, st
     expect(limits.length).toBe(4);
 
     await $.session.compact({ trigger: "auto", messages: [{ role: "user", text: "summary", toolUses: [] }] });
+    const repeat = await $.tool.call({ tool: "Read", file_path: "C:\\repo\\Foo.java" });
+    expect(limits.length).toBe(4);
+    expect(repeat.context?.join(" ")).toContain("lines 1-120");
+    expect(repeat.context?.join(" ")).toContain("summary");
     await $.tool.call({ tool: "Read", file_path: "C:\\repo\\Foo.java" });
     expect(limits.length).toBe(5);
+    await $.tool.call({ tool: "Read", file_path: "C:\\repo\\Foo.java", offset: 121, limit: 80 });
+    expect(limits.length).toBe(6);
+    await $.session.compact({ trigger: "auto", messages: [{ role: "user", text: "summary", toolUses: [] }] });
+    await $.tool.call({ tool: "Read", file_path: "C:\\repo\\Foo.java", offset: 80, limit: 100 });
+    expect(limits.length).toBe(6);
+    await $.tool.call({ tool: "Read", file_path: "C:\\repo\\Foo.java", offset: 80, limit: 5 });
+    expect(limits.length).toBe(7);
+    mtimeMs = 3000;
+    await $.tool.call({ tool: "Read", file_path: "C:\\repo\\Foo.java" });
+    expect(limits.length).toBe(8);
 });
 
 test("scales Grep head_limit and trims oversized content", async ($, on) => {
@@ -444,6 +458,47 @@ test("OpenIDEA leaves failed commands, background jobs and unsaved output intact
     }
 });
 
+async function appendPage($: Engine, text: string, tool = "WebFetch", isError = false): Promise<unknown> {
+    const block = { type: "tool_result", tool_use_id: "call", content: text, is_error: isError };
+    const row = await $.session.append({
+        door: "tool-result",
+        origin: { kind: "tool", tool },
+        uuid: "page",
+        message: { type: "user", role: "user", content: [block] },
+    });
+    return row.message?.content[0]?.content;
+}
+
+for (const [tokens, limit] of [[20000, 12000], [100000, 6000]] as const) {
+    test(`shortens raw web pages to ${limit} chars and saves the fetched text with its source`, async ($, on) => {
+        setUsage(on, tokens);
+        const start = "Fetched https://example.org (HTTP 200 OK).\n<fetched-web-content>\nfirst";
+        const end = "last\n</fetched-web-content>";
+        const text = start + "x".repeat(24000) + end;
+        const writes: string[] = [];
+        on("fs.write", ($, e) => {
+            writes.push(e.text);
+            return { value: undefined };
+        });
+        const preview = await appendPage($, text) as string;
+        expect(preview).toContain(start);
+        expect(preview).toContain(`${end}\nFull page: /tmp/claude-cmd-out/fetch-page-0.txt`);
+        expect(preview.length < limit + 250).toBe(true);
+        expect(await appendPage($, start + end)).toBe(start + end);
+        expect(await appendPage($, text, "Read")).toBe(text);
+        expect(await appendPage($, text, "WebFetch", true)).toBe(text);
+        expect(await appendPage($, text.slice(0, -1))).toBe(text.slice(0, -1));
+        expect(writes).toEqual([text]);
+    });
+}
+
+test("keeps the whole page when saving it fails", async ($, on) => {
+    setUsage(on, 100000);
+    on("fs.write", () => { throw new Error("disk full"); });
+    const text = `Fetched https://example.org\n<fetched-web-content>\n${"x".repeat(20000)}\n</fetched-web-content>`;
+    expect(await appendPage($, text)).toBe(text);
+});
+
 test("cuts giant Bash output keeping error lines and full path even in a small chat", async ($, on) => {
     setUsage(on, 20000);
     setBash(on, noisy, false);
@@ -526,6 +581,21 @@ for (const [name, prompt, expected] of [
     });
 }
 
+test("subagent spawn adds a scaled reply budget unless forked or already budgeted", async ($, on) => {
+    const prompts: string[] = [];
+    setUsage(on, 100000);
+    on("agent.spawn", ($, e) => {
+        prompts.push(e.prompt);
+        return { model: e.model ?? "opus" };
+    });
+    await $.agent.spawn({ tool_use_id: "t1", prompt: "inspect parser", description: "check", subagentType: "general-purpose", provider: { plugin: "core", tier: "core" }, parentModel: "opus", background: false, fork: false });
+    await $.agent.spawn({ tool_use_id: "t2", prompt: "keep under 500 chars", description: "check", subagentType: "general-purpose", provider: { plugin: "core", tier: "core" }, parentModel: "opus", background: false, fork: false });
+    await $.agent.spawn({ tool_use_id: "t3", prompt: "forked work", description: "check", subagentType: "general-purpose", provider: { plugin: "core", tier: "core" }, parentModel: "opus", background: false, fork: true });
+    expect(prompts[0]).toContain("[Budget: keep the final reply under 1500 chars;");
+    expect(prompts[1]).toBe("keep under 500 chars");
+    expect(prompts[2]).toBe("forked work");
+});
+
 for (const [name, command, isCode] of [
     ["a sed code view keeps the start in one piece", "cd src; sed -n '1,400p' HUD.java", true],
     ["a piped code view keeps the start in one piece", "sed -n 1,400p HUD.java | cut -c1-170", true],
@@ -543,3 +613,33 @@ for (const [name, command, isCode] of [
         expect((ran.context ?? []).join(" ")).toContain(isCode ? "showed the first" : "trimmed");
     });
 }
+
+test("Bash strips null bytes from output", async ($, on) => {
+    setUsage(on, 10000);
+    setBash(on, "ok\x00line\nsecond\x00value", false);
+    const ran = await $.tool.call({ tool: "Bash", command: "echo test" });
+    const stdout = (ran.result as { stdout: string }).stdout;
+    expect(stdout.includes("\x00")).toBe(false);
+    expect(stdout).toContain("ok line");
+});
+
+test("tighter Read grace and low-fill Grep cap trim oversized output", async ($, on) => {
+    setUsage(on, 10000);
+    const longRead = Array.from({ length: 80 }, (_, idx) => `line ${idx} ` + "x".repeat(90)).join("\n");
+    on("tool.call", { tool: "Read" }, () => ({
+        result: {
+            type: "text" as const,
+            file: { filePath: "wide.ts", content: longRead, numLines: 80, startLine: 1, totalLines: 80 },
+        },
+    }));
+    const longGrep = Array.from({ length: 120 }, (_, idx) => `match ${idx} ` + "y".repeat(60)).join("\n");
+    on("tool.call", { tool: "Grep" }, () => ({
+        result: { mode: "content" as const, numFiles: 2, filenames: ["a.ts"], content: longGrep, numLines: 120 },
+    }));
+    const readRan = await $.tool.call({ tool: "Read", file_path: "wide.ts" });
+    const readText = ((readRan.result as { file: { content: string } }).file).content;
+    expect(readText.length < 4900).toBe(true);
+    const grepRan = await $.tool.call({ tool: "Grep", pattern: "match", output_mode: "content" });
+    const grepText = (grepRan.result as { content?: string }).content ?? "";
+    expect(grepText.length < 5200).toBe(true);
+});

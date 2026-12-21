@@ -56,11 +56,11 @@ test("starts from the log and adds every call, subagents too", async ($, on) => 
     const world = setup(on);
     await $.turn.start({ turnId: "t1", text: "go" });
     expect(world.runs).toEqual([["py.exe", "-B", "C:/home/.agent-setup/hooks/tokens.py", "claude", "C:/chats/one.jsonl"]]);
-    expect(world.statuses.at(-1)).toBe("6.0M cached · 20k in · 68k out");
+    expect(world.statuses.at(-1)).toBe("6,088,000 total · 6,020,000 in (6,000,000 cached) · 68,000 out");
     await runStep($);
-    expect(world.statuses.at(-1)).toBe("6.4M cached · 22k in · 69k out");
+    expect(world.statuses.at(-1)).toBe("6,491,000 total · 6,422,000 in (6,400,000 cached) · 69,000 out");
     await runStep($, "helper");
-    expect(world.statuses.at(-1)).toBe("6.8M cached · 24k in · 70k out");
+    expect(world.statuses.at(-1)).toBe("6,894,000 total · 6,824,000 in (6,800,000 cached) · 70,000 out");
 });
 
 test("reads the log once per chat and again for another chat", async ($, on) => {
@@ -84,5 +84,5 @@ test("a call without usage changes nothing and a broken reader starts at zero", 
     expect(world.statuses).toEqual([undefined]);
     world.usage = { input_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 7 };
     await runStep($);
-    expect(world.statuses.at(-1)).toBe("0 cached · 5 in · 7 out");
+    expect(world.statuses.at(-1)).toBe("12 total · 5 in (0 cached) · 7 out");
 });

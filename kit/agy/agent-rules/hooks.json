@@ -13,11 +13,6 @@
       },
       {
         "type": "command",
-        "command": "{{PYTHON}} -B effort_fit.py",
-        "timeout": 15
-      },
-      {
-        "type": "command",
         "command": "{{PYTHON}} -B \"{{HOME}}/.agent-setup/hooks/claude_context.py\" agy",
         "timeout": 15
       },

@@ -1,6 +1,7 @@
 import ctypes
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -93,6 +94,7 @@ user.VkKeyScanW.restype = ctypes.c_short
 user.VkKeyScanW.argtypes = [wintypes.WCHAR]
 kernel.OpenProcess.restype = wintypes.HANDLE
 kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
 kernel.LocalFree.argtypes = [wintypes.LPVOID]
 shell.CommandLineToArgvW.restype = ctypes.POINTER(wintypes.LPWSTR)
 shell.CommandLineToArgvW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
@@ -299,6 +301,54 @@ def send_prompt(app: str, text: str) -> bool:
     return bool(pid) and is_interactive(pid, app) and can_attach(pid) and start(pid, [text], app)
 
 
+def is_chat_id(text: str) -> bool:
+    return bool(re.fullmatch(r"[A-Za-z0-9_-]+", text))
+
+
+def enter(text: str) -> bool:
+    if not type_text(text):
+        return False
+    time.sleep(0.5)
+    return type_text("\r")
+
+
+def send_after(text: str) -> bool:
+    end = time.time() + 30
+    while time.time() < end:
+        time.sleep(0.5)
+        lines = read_screen()
+        is_open = not any("Resuming session" in line for line in lines)
+        if is_open and any(line.startswith("› Ask Codex") for line in lines[-5:]):
+            text = text.strip().replace("\r\n", "\n").replace("\r", "\n")
+            return enter(f" {text}" if text.startswith(("/", "!")) else text)
+    return False
+
+
+def restart(app: str, chat_id: str, text: str = "") -> bool:
+    pid = find_app(f"{app}.exe")
+    return bool(pid) and is_chat_id(chat_id) and is_interactive(pid, f"{app}.exe") and can_attach(pid) and start(pid, [chat_id, text] if text else [chat_id], "restart")
+
+
+def relaunch(pid: int, app: str, chat_id: str) -> bool:
+    if not is_chat_id(chat_id):
+        return False
+    if app == "codex":
+        args = f'--no-daemon resume "{chat_id}"'
+    elif app == "agy":
+        args = f'--conversation "{chat_id}"'
+    else:
+        return False
+    handle = kernel.OpenProcess(0x100000, False, pid)
+    if is_bad(handle):
+        return False
+    result = kernel.WaitForSingleObject(handle, 10000)
+    kernel.CloseHandle(handle)
+    if result != 0:
+        return False
+    time.sleep(0.3)
+    return type_text(f"{app} {args}\r")
+
+
 def main() -> int:
     if len(sys.argv) not in (3, 4):
         return 1
@@ -314,6 +364,19 @@ def main() -> int:
     if len(sys.argv) == 4:
         pid = int(sys.argv[1])
         app = sys.argv[3]
+        if app == "restart":
+            if len(steps) not in (1, 2):
+                return 1
+            args = get_args(pid)
+            name = Path(args[0]).stem.lower() if args else ""
+            chat_id = str(steps[0])
+            wait_idle(120)
+            if name not in ("codex", "agy") or not is_interactive(pid, f"{name}.exe") or is_busy(read_screen()):
+                return 1
+            is_out = enter("/exit") if name == "codex" else type_text("/exit\r")
+            if not is_out or not relaunch(pid, name, chat_id):
+                return 1
+            return 0 if len(steps) == 1 or send_after(str(steps[1])) else 1
         wait_idle(10)
         if not is_interactive(pid, app) or is_busy(read_screen()) or len(steps) != 1:
             return 1

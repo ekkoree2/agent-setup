@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -67,12 +68,19 @@ def get_fill(tokens: int, room: int = 120000) -> float:
     return max(0.0, tokens / room) if room > 0 else 0.0
 
 
+def get_agy_limit() -> int:
+    value = os.environ.get("AGY_CLI_AUTO_COMPACT_OVERRIDE", "").strip().upper()
+    if re.fullmatch(r"[1-9]\d*K?", value):
+        return int(value.removesuffix("K")) * (1000 if value.endswith("K") else 1)
+    return 180000
+
+
 def get_agy_fill(payload: dict[str, Any]) -> float:
     try:
         tokens = get_agy_tokens(str(payload.get("conversationId") or ""), str(payload.get("transcriptPath") or ""))
     except Exception:
         return 1.0
-    return get_fill(tokens, 120000)
+    return get_fill(tokens, get_agy_limit())
 
 
 def scale(fill: float, big: int, small: int) -> int:

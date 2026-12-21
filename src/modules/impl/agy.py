@@ -142,7 +142,7 @@ class Agy(Step):
                 yield Result(Status.ADD, f"env.{key} = {json.dumps(value)}")
             elif live == value:
                 yield Result(Status.OK, f"env.{key} = {json.dumps(value)}")
-            elif self.context.is_forced:
+            elif self.context.is_forced or (key == "AGY_CLI_AUTO_COMPACT_OVERRIDE" and live == "120K" and value == "180K"):
                 set_env(key, value, self.context.is_preview)
                 yield Result(Status.SET, f"env.{key}: {json.dumps(live)} -> {json.dumps(value)}")
             else:

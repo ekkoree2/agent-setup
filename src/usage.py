@@ -3,10 +3,10 @@ import sqlite3
 import sys
 from collections import Counter, deque
 from collections.abc import Iterator
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from kit.shared.tokens import get_agy_calls, get_agy_chats, get_agy_checkpoints, get_claude_usage, get_codex_totals
 from src.models import Agent, UsageSnapshot
 
 
@@ -102,9 +102,9 @@ def read_codex(home: Path) -> UsageSnapshot:
                 if not isinstance(data, dict):
                     continue
                 current = data.get("total_token_usage") or {}
-                if not current and not data.get("last_token_usage"):
+                if not current:
                     continue
-                if not current or current != last_total:
+                if current != last_total:
                     calls += 1
                 last_total = current
                 last_tc = body
@@ -115,8 +115,7 @@ def read_codex(home: Path) -> UsageSnapshot:
         last: dict[str, Any] = info.get("last_token_usage") or {}
         last_in = int(last.get("input_tokens") or 0)
         last_cached = int(last.get("cached_input_tokens") or 0)
-        tot_in = int(total.get("input_tokens") or 0)
-        tot_cached = int(total.get("cached_input_tokens") or 0)
+        totals = get_codex_totals(total)
         limits: list[tuple[str, float, int]] = []
         for slot in ("primary", "secondary"):
             entry = rate.get(slot)
@@ -138,9 +137,10 @@ def read_codex(home: Path) -> UsageSnapshot:
             active_at=path.stat().st_mtime,
             context_used=last_in if last_in >= last_cached else last_in + last_cached,
             context_max=int(info.get("model_context_window") or 0),
-            input_tokens=max(0, tot_in - tot_cached),
-            cached_tokens=tot_cached,
-            output_tokens=int(total.get("output_tokens") or 0),
+            input_tokens=totals.new,
+            cached_tokens=totals.cached,
+            cache_writes=int(total.get("cache_write_input_tokens") or 0),
+            output_tokens=totals.out,
             thinking_tokens=int(total.get("reasoning_output_tokens") or 0),
             last_in=last_in,
             last_out=int(last.get("output_tokens") or 0),
@@ -163,30 +163,33 @@ def read_agy(home: Path) -> UsageSnapshot:
         return UsageSnapshot(Agent.AGY, note="no conversations yet")
     dbs.sort(key=lambda path: path.stat().st_mtime, reverse=True)
     plugin = gemini / "config" / "plugins" / "token-optimizer"
-    if not (plugin / "antigravity_proto.py").is_file():
-        return UsageSnapshot(Agent.AGY, note="token optimizer plugin not installed")
-    if str(plugin) not in sys.path:
-        sys.path.insert(0, str(plugin))
-    from antigravity_proto import decode_generation
+    decode = None
+    if (plugin / "antigravity_proto.py").is_file():
+        if str(plugin) not in sys.path:
+            sys.path.insert(0, str(plugin))
+        from antigravity_proto import decode_generation
+
+        decode = decode_generation
 
     decoded: list[dict[str, Any]] = []
     for db in dbs[:15]:
-        with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True, timeout=0.5)) as conn:
-            for (blob,) in conn.execute("SELECT data FROM gen_metadata ORDER BY idx"):
-                item = decode_generation(blob)
-                if isinstance(item, dict) and any(item.get(key) for key in ("input_tokens", "cache_read_tokens", "output_tokens")):
-                    decoded.append(item)
+        chats = get_agy_chats(db.parents[1], db.stem, include_parent=True)
+        for chat in chats:
+            path = db.with_name(f"{chat}.db")
+            decoded.extend(get_agy_calls(path, decode))
+            if chat == chats[0]:
+                last = decoded[-1] if decoded else {}
+            decoded.extend(get_agy_checkpoints(path))
         if decoded:
             break
     if not decoded:
         return UsageSnapshot(Agent.AGY, note="no generations yet")
-    last = decoded[-1]
     prompt_tokens = int(last.get("input_tokens") or 0) + int(last.get("cache_read_tokens") or 0)
     return UsageSnapshot(
         agent=Agent.AGY,
         model=str(last.get("model_display_name") or "agy"),
         active_at=db.stat().st_mtime,
-        tool_chars=get_agy_tools(db),
+        tool_chars=get_agy_tools(db.with_name(f"{chats[0]}.db")),
         context_used=max(int(last.get("estimated_tokens_used") or 0), prompt_tokens),
         context_max=int(last.get("max_context_tokens") or 1_000_000),
         input_tokens=sum(int(item.get("input_tokens") or 0) for item in decoded),
@@ -210,79 +213,25 @@ def read_claude(home: Path) -> UsageSnapshot:
         reverse=True,
     )
     for path in files[:15]:
-        seen: dict[str, tuple[str, dict[str, Any]]] = {}
-        fallback = 0
         tools = ToolSizes()
-        for row in get_rows(path, ('"usage"', '"tool_use"', '"tool_result"')):
-            if row.get("isSidechain"):
-                continue
-            msg = row.get("message")
-            if not isinstance(msg, dict):
-                continue
-            content = msg.get("content")
-            if isinstance(content, list):
-                for part in content:
-                    if isinstance(part, dict):
-                        tools.add(part)
-            usage = msg.get("usage")
-            if not isinstance(usage, dict):
-                continue
-            row_model = str(msg.get("model") or "")
-            if row_model == "<synthetic>":
-                continue
-            msg_id = str(msg.get("id") or "")
-            if not msg_id:
-                fallback += 1
-                msg_id = f"row-{fallback}"
-            seen[msg_id] = (row_model, usage)
-        if not seen:
+        usage = get_claude_usage(path, tools.add)
+        if not usage.calls:
             continue
-        model = ""
-        calls = 0
-        tot_in = 0
-        writes = 0
-        tot_cached = 0
-        tot_out = 0
-        tot_think = 0
-        last_usage: dict[str, Any] | None = None
-        for row_model, usage in seen.values():
-            calls += 1
-            if row_model:
-                model = row_model
-            tot_in += int(usage.get("input_tokens") or 0)
-            writes += int(usage.get("cache_creation_input_tokens") or 0)
-            tot_cached += int(usage.get("cache_read_input_tokens") or 0)
-            tot_out += int(usage.get("output_tokens") or 0)
-            details = usage.get("output_tokens_details")
-            if isinstance(details, dict):
-                tot_think += int(details.get("thinking_tokens") or 0)
-            for item in usage.get("iterations") or []:
-                if not isinstance(item, dict) or item.get("type") == "message":
-                    continue
-                tot_in += int(item.get("input_tokens") or 0)
-                writes += int(item.get("cache_creation_input_tokens") or 0)
-                tot_cached += int(item.get("cache_read_input_tokens") or 0)
-                tot_out += int(item.get("output_tokens") or 0)
-            last_usage = usage
-        if not last_usage:
-            continue
-        last_in = int(last_usage.get("input_tokens") or 0) + int(last_usage.get("cache_creation_input_tokens") or 0)
-        last_cached = int(last_usage.get("cache_read_input_tokens") or 0)
-        context_used = last_in + last_cached
+        context_used = usage.last_in + usage.last_cached
         return UsageSnapshot(
             agent=Agent.CLAUDE,
-            model=model or "claude",
+            model=usage.model or "claude",
             active_at=path.stat().st_mtime,
             context_used=context_used,
             context_max=200_000 if context_used <= 200_000 else 1_000_000,
-            input_tokens=tot_in + writes,
-            cache_writes=writes,
-            cached_tokens=tot_cached,
-            output_tokens=tot_out,
-            thinking_tokens=tot_think,
-            last_in=last_in,
-            last_out=int(last_usage.get("output_tokens") or 0),
-            calls=calls,
+            input_tokens=usage.new,
+            cache_writes=usage.writes,
+            cached_tokens=usage.cached,
+            output_tokens=usage.out,
+            thinking_tokens=usage.thinking,
+            last_in=usage.last_in,
+            last_out=usage.last_out,
+            calls=usage.calls,
             tool_chars=tools.get_totals(),
         )
     return UsageSnapshot(Agent.CLAUDE, note="no recent token data")

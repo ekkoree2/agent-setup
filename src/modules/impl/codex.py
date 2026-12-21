@@ -26,6 +26,8 @@ class Codex(Step):
             return
         yield from self._add_optimizer()
         yield from self._set_config()
+        if CodexSwitch(self.context).add_commands():
+            yield Result(Status.SET, "/unused and /exp added to the codex command list")
         yield from self._empty_rules()
         yield self.drop_rules(folder / "AGENTS.md")
         hooks = self.context.state / "hooks"
@@ -33,6 +35,7 @@ class Codex(Step):
         guard = hooks / "fresh_start.py"
         yield from self._add_hook(guard, "codex", "fresh-start guard", 25, "UserPromptSubmit")
         yield from self._add_hook(CodexSwitch(self.context).tool, "chat codex", "unused switch", 60, "UserPromptSubmit")
+        yield from self._add_hook(CodexSwitch(self.context).tool, "chat codex", "unused switch on close", 3, "SessionEnd")
         yield from self._add_hook(hooks / "checks.py", "codex", "check-work", 30, "Stop")
 
     def _set_config(self) -> Iterator[Result]:

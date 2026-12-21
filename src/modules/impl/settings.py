@@ -69,10 +69,12 @@ class Settings(Step):
             switch = AgySwitch(self.context)
             gateway_models = {
                 label
-                for api in Api.get_gateways()
-                for label in switch.load_gateway(api).get("models", {}).values()
+                for api in Api.get_remotes()
+                for label in switch.load_gateway(api, allow_empty=True, cache_only=True).get("models", {}).values()
             }
-            if agy.get("model") in gateway_models:
+            prefixes = tuple(api.prefix for api in Api.get_remotes())
+            current = str(agy.get("model") or "")
+            if current in gateway_models or current.startswith(prefixes):
                 del agy["model"]
             self._refresh(wanted["agy"], agy)
         save_json(self.context.wanted, wanted)
@@ -118,12 +120,24 @@ class Settings(Step):
 
     def _add_mods(self, live: dict[str, Any]) -> Iterator[Result]:
         stored = self.context.kit / "claude" / "mods"
+        mods_root = self.context.claude / "mods"
+        env: dict[str, str] = live.setdefault("env", {})
+        folders = [entry for entry in env.get("CLAUDE_CODE_PLUGIN_DIRS", "").split(os.pathsep) if entry]
+        kept: list[str] = []
+        for entry in folders:
+            path = Path(entry).expanduser()
+            if path.parent == mods_root and not path.exists():
+                yield Result(Status.SET, f"stale mod {path.name} removed")
+                continue
+            kept.append(entry)
+        if len(kept) != len(folders):
+            env["CLAUDE_CODE_PLUGIN_DIRS"] = os.pathsep.join(kept)
+            folders = kept
         for manifest in sorted(stored.glob("*/.claude-plugin/plugin.json")):
-            folder = self.context.claude / "mods" / manifest.parents[1].name
-            env: dict[str, str] = live.setdefault("env", {})
-            folders = [entry for entry in env.get("CLAUDE_CODE_PLUGIN_DIRS", "").split(os.pathsep) if entry]
+            folder = mods_root / manifest.parents[1].name
             if any(Path(entry).expanduser() == folder for entry in folders):
                 yield Result(Status.OK, f"mod {folder.name} loads every session")
                 continue
-            env["CLAUDE_CODE_PLUGIN_DIRS"] = os.pathsep.join([*folders, folder.as_posix()])
+            folders.append(folder.as_posix())
+            env["CLAUDE_CODE_PLUGIN_DIRS"] = os.pathsep.join(folders)
             yield Result(Status.ADD, f"mod {folder.name} loads every session")

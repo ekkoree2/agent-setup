@@ -12,14 +12,49 @@ function getHistory(messages: readonly SessionMessage[]): string {
     ].join("\n");
 }
 
+function isFollowUp(prompt: string): boolean {
+    const text = prompt.trim();
+    if (text.length < 8 || /^(?:[+/$]|\[agent-setup judge\]|Goal: )/.test(text)) {
+        return true;
+    }
+    if (/^(?:unused|exp|web)(?:\s+(?:on|off|status|login|logout))?$/i.test(text)) {
+        return true;
+    }
+    if (/^i mean\b/i.test(text)) {
+        return true;
+    }
+    const ack = /^(?:yes|yeah|yep|ok|okay|sure|go ahead|do it|keep|same|wait|never\s*mind|nvm|looks good|lgtm|thanks|thx)\b/i;
+    return ack.test(text)
+        && (text.length < 25 || /^(?:yes|yeah|yep|ok|okay|sure|go ahead|do it|keep|same|wait|never\s*mind|nvm|looks good|lgtm|thanks|thx)[\s.,!?]*$/i.test(text));
+}
+
 function getRewrite(text: string, answer: string): string {
-    const lines = answer.trim().split(/\r?\n/);
-    if (answer.length > 1200 || lines.length !== 3 || !/^goal: /i.test(lines[0] ?? "") || !/^scope: /i.test(lines[1] ?? "")
-        || !/^check: /i.test(lines[2] ?? "") || lines.some((line) => !/^\w+: [^\s<>][^\x00-\x1f\x7f<>]*$/.test(line))) {
+    let raw = answer.trim();
+    if (raw.startsWith("```") && raw.endsWith("```")) {
+        raw = raw.replace(/^```[^\n]*\n?|\n?```$/g, "").trim();
+    }
+    const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (raw.length > Math.max(1200, text.length + 400) || lines.length !== 3) {
         return "";
     }
-    const rewrite = lines.map((line) => line.charAt(0).toUpperCase() + line.slice(1)).join("\n");
-    const pattern = /`[^`\n]+`|"[^"\n]+"|--[\w-]+|\b\d+(?:\.\d+)*\b|[\w./\\-]+\.\w+/g;
+    const labels = ["Goal", "Scope", "Check"] as const;
+    const parts: string[] = [];
+    for (let idx = 0; idx < labels.length; idx += 1) {
+        const label = labels[idx];
+        const match = new RegExp(
+            `^(?:[-*]\\s+)?(?:\\*{1,2}${label}(?:\\*{1,2}\\s*:|\\s*:\\*{1,2})|${label}\\s*:)\\s*([^\\s][^\\x00-\\x1f\\x7f]*)$`,
+            "i",
+        ).exec(lines[idx] ?? "");
+        if (!match) {
+            return "";
+        }
+        parts.push(`${label}: ${match[1]}`);
+    }
+    const rewrite = parts.join("\n");
+    if (/<\/\w+\s*>|<(?:system|user|assistant|tool|instruction|prompt|message|tag)\b/i.test(rewrite)) {
+        return "";
+    }
+    const pattern = /`[^`\n]+`|"[^"\n]+"|--[\w-]+|@[\w./\\-]+|\b\d+(?:\.\d+)*\b|[\w./\\-]+\.\w+/g;
     const kept = new Set(rewrite.match(pattern) ?? []);
     const limits = text.match(/\b(?:do not|don['’]t|never|without|read[ -]only|no)\b[^.,!?\n]*/gi) ?? [];
     if (text.match(pattern)?.some((value) => !kept.has(value)) || (text.includes("?") && !rewrite.includes("?"))
@@ -30,7 +65,7 @@ function getRewrite(text: string, answer: string): string {
 }
 
 async function getRules($: EngineInterface, text: string): Promise<string> {
-    if (text.length > 2000) {
+    if (text.length > 4000) {
         return "";
     }
     try {
@@ -74,8 +109,8 @@ async function judge($: EngineInterface, text: string, checkTask: boolean): Prom
         system,
         prompt: `${history}new request:\n${rules ? text : text.slice(0, 1500)}`,
         effort: "low",
-        maxTokens: 300,
-        timeoutMs: 8000,
+        maxTokens: 500,
+        timeoutMs: 12000,
     });
     if (!reply.isAnswered) {
         return empty;
@@ -155,21 +190,21 @@ export const register: Register = (on, options) => {
             return next({ ...e, text: e.text.slice(1).trimStart() });
         }
         const hasAttachments = Array.isArray(e.attachments) ? e.attachments.length > 0 : Boolean(e.attachments);
-        if (e.command || e.isMeta || e.turnId || hasAttachments || e.text.trim().length < 15 || /^(?:[+/$]|\[agent-setup judge\])/.test(e.text.trim())) {
-            return next(e);
-        }
-        if (/(^|\s)@\S/.test(e.text) || /^(i mean|yes|yeah|yep|ok|okay|sure|go ahead|do it|keep|same|wait|never\s*mind|nvm|looks good|lgtm|thanks|thx)\b/i.test(e.text.trim())) {
+        if (e.command || e.isMeta || e.turnId || hasAttachments || isFollowUp(e.text)) {
             return next(e);
         }
         const tokens = (await $.session.usage()).context.tokens ?? 0;
         if (isSdk && !(host ??= await getHost($))) {
             return next(e);
         }
+        const baseUrl = await $.env.get("ANTHROPIC_BASE_URL");
+        const isUnused = /(?:^|\/\/|\.)unused\.market(?:[:/]|$)/i.test(baseUrl);
+        const minTokens = isUnused ? Math.max(Number(options.minTokens), 100000) : Number(options.minTokens);
         const resend = isSdk && e.text === kept?.text ? kept : undefined;
         kept = undefined;
         let pick: Pick;
         try {
-            pick = resend ? { isNew: false, rewrite: resend.rewrite } : await judge($, e.text, tokens >= Number(options.minTokens));
+            pick = resend ? { isNew: false, rewrite: resend.rewrite } : await judge($, e.text, tokens >= minTokens);
         } catch {
             return next(e);
         }

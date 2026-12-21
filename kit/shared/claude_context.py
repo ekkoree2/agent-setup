@@ -18,7 +18,7 @@ def get_claude() -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 
 
-def load_file(path: Path, limit: int = 250) -> str:
+def load_file(path: Path, limit: int = 150) -> str:
     try:
         lines = path.read_text(encoding="utf-8-sig").splitlines()
     except (OSError, ValueError):
@@ -72,10 +72,10 @@ def get_skills(skip_dir: Path | None = None) -> str:
         if skip_dir is not None and re.search(r"^disable-model-invocation:\s*true\b", head, re.M | re.I):
             continue
         about = re.search(r"^description:\s*[\"']?(.+?)[\"']?\s*$", text, re.M)
-        lines.append(f"- {path}" + (f": {about.group(1)[:160]}" if about else ""))
+        lines.append(f"- {path}" + (f": {about.group(1)[:100]}" if about else ""))
     if not lines:
         return ""
-    return "Personal Claude skills. Read a SKILL.md only when the task needs it and use your own tools for Claude tool names:\n" + "\n".join(lines)
+    return "Claude skills (read SKILL.md only if needed):\n" + "\n".join(lines)
 
 
 def is_agent_setup(folder: Path) -> bool:
@@ -148,11 +148,7 @@ def get_base(folder: Path | None = None) -> str:
     if not parts:
         return ""
     what = "code style and agent-setup notes" if has_memory else "code style"
-    head = (
-        f"[claude-context] The user's {what}, added by agent-setup. "
-        "The user's current request and closer project rules win. "
-        "Don't load other projects' files or whole chat logs."
-    )
+    head = f"[claude-context] User {what}. Current request and project rules win. Don't load other projects or full chat logs."
     return "\n\n".join([head, *parts])
 
 
@@ -177,17 +173,44 @@ def is_temp(folder: Path) -> bool:
 
 def has_codex_context(transcript: str) -> bool:
     try:
-        text = Path(transcript).read_text(encoding="utf-8", errors="replace")
+        with Path(transcript).open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            end = handle.tell()
+            chunk = 262144
+            overlap = b""
+            seen_context = -1
+            seen_compact = -1
+            while end > 0 and (seen_context < 0 or seen_compact < 0):
+                start = max(0, end - chunk)
+                handle.seek(start)
+                data = handle.read(end - start) + overlap
+                text = data.decode("utf-8", errors="replace")
+                if seen_context < 0:
+                    pos = text.rfind("[claude-context]")
+                    if pos >= 0:
+                        seen_context = start + pos
+                if seen_compact < 0:
+                    pos = text.rfind('"type":"compacted"')
+                    if pos >= 0:
+                        seen_compact = start + pos
+                if seen_context >= 0 and seen_compact < 0:
+                    return True
+                if seen_compact >= 0 and seen_context < 0:
+                    return False
+                overlap = data[:64]
+                end = start
     except OSError:
         return False
-    return text.rfind("[claude-context]") > text.rfind('"type":"compacted"')
+    return seen_context > seen_compact
 
 
 def get_claude_reply(payload: dict[str, Any]) -> dict[str, Any]:
     folder = Path(str(payload.get("cwd") or os.getcwd())).resolve()
     if is_temp(folder):
         return {}
-    text = get_base(folder)
+    transcript = str(payload.get("transcript_path") or "")
+    memory = recall.get_claude_memory(Path(transcript)) if payload.get("source") == "compact" and transcript and recall else ""
+    text = "\n\n".join(part for part in (get_base(folder), memory) if part)
     return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}} if text else {}
 
 
@@ -200,7 +223,9 @@ def get_codex_reply(payload: dict[str, Any]) -> dict[str, Any]:
     if not is_compact and has_codex_context(transcript):
         return {}
     memory = recall.get_codex_memory(Path(transcript)) if is_compact and transcript and recall else ""
-    text = "\n\n".join(part for part in (get_context(folder, get_codex_loaded(folder)), memory) if part)
+    base = get_context(folder, get_codex_loaded(folder), Path.home() / ".codex" / "skills")
+    tip = "Slice big files with Get-Content -TotalCount or Select-Object -Skip/-First." if base else ""
+    text = "\n\n".join(part for part in (base, tip, memory) if part)
     return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}} if text else {}
 
 
@@ -244,6 +269,8 @@ def get_agy_reply(payload: dict[str, Any]) -> dict[str, Any]:
     if is_temp(folder) or not should_agy_inject(conversation_id, str(payload.get("transcriptPath") or "")):
         return {}
     text = get_context(folder, [], Path.home() / ".gemini" / "config" / "skills")
+    if text:
+        text += "\nSearch symbols first, read only missing ranges, batch lookups, stop once ready."
     return {"injectSteps": [{"systemMessage": {"systemMessage": text}}]} if text else {}
 
 

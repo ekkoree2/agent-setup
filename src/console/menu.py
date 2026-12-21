@@ -4,7 +4,7 @@ import sys
 from typing import Any
 
 from src.models import Agent, Api, Effort, Family, Mode, Pair, Pick, State
-from src.storage.state import clear_gateway_key, get_key_state, save_gateway_key
+from src.storage.state import clear_gateway_key, get_key_state, load_gateway_state, save_gateway_key
 from src.utils import get_value
 
 
@@ -101,10 +101,15 @@ class Menu:
         return picked or str(self._get_gateway(target).get(field) or "")
 
     def _get_gateway_label(self, model_id: str, api: Api | None = None) -> str:
-        models = self._get_gateway(api).get("models", {})
+        target = api or self.gateway
+        models = self._get_gateway(target).get("models", {})
         if isinstance(models, dict) and model_id in models:
             return str(models[model_id])
-        return model_id or "none"
+        if model_id:
+            return model_id
+        if target in Api.get_gateways() and not self.state.key_states.get(target):
+            return "set api key"
+        return "no models"
 
     def _step_effort(self, now: str, delta: int) -> Effort:
         values = [effort.value for effort in Effort]
@@ -154,6 +159,11 @@ class Menu:
         api = self.gateway
         models = self._get_gateway_models(api)
         if not models:
+            if not self.state.key_states.get(api):
+                self.notice = f"set {api.title} api key first to load models"
+            else:
+                self.notice = f"no {api.title} models loaded — press r to reload"
+            self.notice_color = "93"
             return
         ids = [item[0] for item in models]
         base = str(self._get_gateway(api).get(field) or "")
@@ -250,6 +260,11 @@ class Menu:
     def _get_agent_note(self, agent: Agent) -> str:
         api = self.apis[agent]
         if api.is_gateway:
+            models = self._get_gateway_models(api)
+            if not models:
+                if api in Api.get_gateways() and not self.state.key_states.get(api):
+                    return "set api key"
+                return "no models"
             everyday = self._get_gateway_label(self._get_gateway_value("model", api), api)
             smart = self._get_gateway_label(self._get_gateway_value("smart", api), api)
             return f"{everyday} / {smart}"
@@ -646,9 +661,21 @@ class Menu:
             self.notice_color = "90"
             return
         save_gateway_key(self.state.home, api, value)
-        self.state.key_states[api] = get_key_state(self.state.home, api, str(self._get_gateway(api).get("url") or ""))
-        self.notice = f"api key saved to ~/.agent-setup/{api.key_file}"
-        self.notice_color = "92"
+        self.state.key_states[api] = get_key_state(self.state.home, api, api.get_url())
+        self.state.gateways[api] = load_gateway_state(self.state.home, self.state.kit_dir, api)
+        loaded = {model_id for model_id, _ in self._get_gateway_models(api)}
+        if self.pick.gateway_models.get(api) not in loaded:
+            self.pick.gateway_models.pop(api, None)
+        if self.pick.gateway_smarts.get(api) not in loaded:
+            self.pick.gateway_smarts.pop(api, None)
+        self._sync_default_action()
+        if loaded:
+            noun = "model" if len(loaded) == 1 else "models"
+            self.notice = f"api key saved · loaded {len(loaded)} {api.title} {noun}"
+            self.notice_color = "92"
+        else:
+            self.notice = f"api key saved to ~/.agent-setup/{api.key_file} · could not load models"
+            self.notice_color = "93"
 
     def _change_focused(self, delta: int) -> None:
         if self.focus.startswith("agent:"):
@@ -759,11 +786,7 @@ class Menu:
                 elif key in ("DELETE", "\x08") and self.focus == "gateway:key":
                     api = self.gateway
                     if clear_gateway_key(self.state.home, api):
-                        self.state.key_states[api] = get_key_state(
-                            self.state.home,
-                            api,
-                            str(self._get_gateway(api).get("url") or ""),
-                        )
+                        self.state.key_states[api] = get_key_state(self.state.home, api, api.get_url())
                         self.notice = f"saved {api.title} api key removed"
                         self.notice_color = "93"
                     else:

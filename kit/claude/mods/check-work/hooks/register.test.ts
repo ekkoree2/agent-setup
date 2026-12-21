@@ -5,9 +5,10 @@ function getLocal(path: string): string {
     return path.replace(/\\/g, "/").replace(/^[A-Za-z]:/, "");
 }
 
-function setup(on: On, files: Record<string, string>, isFailing = false): void {
+function setup(on: On, files: Record<string, string>, isFailing = false, env: Record<string, string> = {}): void {
     on("turn.start", ($, e) => ({ turnId: e.turnId }));
     on("classic.Stop", () => ({}));
+    on("env.get", ($, e) => ({ value: env[e.name] ?? "" }));
     on("fs.exists", ($, e) => ({ value: getLocal(e.path) in files }));
     on("fs.read", ($, e) => ({ value: files[getLocal(e.path)] ?? "" }));
     on("fs.list", ($, e) => {
@@ -92,3 +93,17 @@ test("java gradle projects compile classes", async ($, on) => {
     const done = await $.classic.Stop({ stop_hook_active: false });
     expect(done.block ?? "").toContain('cd "/pit" && ./gradlew classes -q');
 });
+
+for (const [name, files, target, expected] of [
+    ["windows unittest repo", { "/app/main.py": "", "/app/tests": "" }, "/app/main.py", 'cd "/app" && py -B -m unittest discover -s tests'],
+    ["windows pytest repo", { "/app/pyproject.toml": "[tool.pytest.ini_options]\n", "/app/tests": "" }, "/app/main.py", 'cd "/app" && py -B -m pytest -q -x'],
+    ["windows loose python file", {}, "/scripts/tool.py", 'py -B -m py_compile "/scripts/tool.py"'],
+] as const) {
+    test(name, async ($, on) => {
+        setup(on, files, false, { OS: "Windows_NT" });
+        await $.turn.start({ text: "fix it", turnId: "1" });
+        await $.tool.call({ tool: "Edit", file_path: target, old_string: "a", new_string: "b" });
+        const done = await $.classic.Stop({ stop_hook_active: false });
+        expect(done.block ?? "").toContain(expected);
+    });
+}

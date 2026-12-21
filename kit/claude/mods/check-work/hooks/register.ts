@@ -57,7 +57,28 @@ async function getScript($: EngineInterface, dir: string): Promise<string> {
     }
 }
 
+async function isWindows($: EngineInterface): Promise<boolean> {
+    return (await $.env.get("OS").catch(() => "")) === "Windows_NT";
+}
+
+async function usesPytest($: EngineInterface, dir: string, names: readonly string[]): Promise<boolean> {
+    if (names.includes("pytest.ini") || names.includes("conftest.py")) {
+        return true;
+    }
+    for (const file of ["pyproject.toml", "requirements.txt"]) {
+        if (!names.includes(file)) {
+            continue;
+        }
+        const text = await $.fs.read(`${dir}/${file}`).catch(() => "");
+        if (/\bpytest\b/i.test(text)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 async function findCheck($: EngineInterface, files: readonly string[]): Promise<string> {
+    const python = (await isWindows($)) ? "py -B" : "python";
     let dir = getParent(files[files.length - 1] ?? "");
     for (let step = 0; step < 8 && dir; step += 1) {
         const has = (name: string) => $.fs.exists(`${dir}/${name}`);
@@ -90,8 +111,11 @@ async function findCheck($: EngineInterface, files: readonly string[]): Promise<
             return `cd "${dir}" && dotnet build`;
         }
         if (["pyproject.toml", "setup.py", "requirements.txt", "main.py"].some((name) => names.includes(name))) {
-            if (names.includes("tests") || names.includes("pytest.ini") || names.includes("conftest.py")) {
-                return `cd "${dir}" && python -m pytest -q -x`;
+            if (await usesPytest($, dir, names)) {
+                return `cd "${dir}" && ${python} -m pytest -q -x`;
+            }
+            if (names.includes("tests")) {
+                return `cd "${dir}" && ${python} -m unittest discover -s tests`;
             }
             break;
         }
@@ -101,9 +125,9 @@ async function findCheck($: EngineInterface, files: readonly string[]): Promise<
         }
         dir = up;
     }
-    const python = files.filter((path) => /\.pyi?$/i.test(path));
-    if (python.length > 0) {
-        return `python -m py_compile ${[...new Set(python)].map((path) => `"${path}"`).join(" ")}`;
+    const pythonFiles = files.filter((path) => /\.pyi?$/i.test(path));
+    if (pythonFiles.length > 0) {
+        return `${python} -m py_compile ${[...new Set(pythonFiles)].map((path) => `"${path}"`).join(" ")}`;
     }
     const js = files.filter((path) => /\.[cm]?js$/i.test(path));
     if (js.length > 0) {

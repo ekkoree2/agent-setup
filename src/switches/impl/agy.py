@@ -29,6 +29,8 @@ class AgySwitch(Switch):
 
     def turn_on(self, api: Api) -> None:
         self.prepare()
+        if not api.config:
+            self.load_gateway(api)
         line = f'@"{sys.executable}" -B "{self.tool}" agy --api {api.key} %*\r\n'
         save_bytes(self.shim, line.encode("oem"))
 

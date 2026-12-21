@@ -13,6 +13,7 @@ class Turn:
     edited: list[str]
     check: str
     is_passed: bool
+    was_reminded: bool = False
 
 
 def is_code(path: str) -> bool:
@@ -51,9 +52,9 @@ def is_check(command: str) -> bool:
         if re.fullmatch(r"npm|pnpm|yarn|bun|npx|cargo|go|mvn|mvnw|gradle|gradlew|dotnet|make|uv|deno|swift", head):
             if re.search(r"\b(test|tests|check|build|compile|lint|vet|clippy|typecheck|tsc|verify|classes|package)\b", rest):
                 return True
-        if re.fullmatch(r"python|python3|py", head) and re.search(r"-m\s+(pytest|unittest|py_compile|compileall|mypy|ruff)|\btest\w*\.py\b|-c\s", rest):
+        if re.fullmatch(r"python|python3|py", head) and re.search(r"-m\s+(pytest|unittest|py_compile|compileall|mypy|ruff)|\b(?:test\w*|\w+_test)\.py\b|-c\s", rest):
             return True
-        if head == "node" and re.search(r"--check|--test|\btest\w*\.[cm]?js\b", rest):
+        if head == "node" and re.search(r"--check|--test|\b(?:test\w*|\w+[._]test)\.[cm]?js\b", rest):
             return True
         if head == "claude" and re.search(r"\bplugin\s+(test|validate)\b", rest):
             return True
@@ -76,8 +77,27 @@ def get_script(folder: Path) -> str:
     return f"{tool} run {name}" if name else ""
 
 
+def uses_pytest(folder: Path, names: list[str]) -> bool:
+    if any(name in names for name in ("pytest.ini", "conftest.py")):
+        return True
+    for file in ("pyproject.toml", "requirements.txt"):
+        if file not in names:
+            continue
+        try:
+            if re.search(r"\bpytest\b", (folder / file).read_text(encoding="utf-8", errors="replace"), re.I):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def is_windows() -> bool:
+    return os.name == "nt"
+
+
 def find_check(files: list[str]) -> tuple[str, str]:
-    is_windows = os.name == "nt"
+    windows = is_windows()
+    python_cmd = "py -B" if windows else "python"
     folder = Path(files[-1]).parent
     for _ in range(8):
         try:
@@ -94,23 +114,25 @@ def find_check(files: list[str]) -> tuple[str, str]:
         if "go.mod" in names:
             return "go vet ./...", str(folder)
         if "pom.xml" in names:
-            wrapper = (".\\mvnw.cmd" if is_windows else "./mvnw") if "mvnw" in names else "mvn"
+            wrapper = (".\\mvnw.cmd" if windows else "./mvnw") if "mvnw" in names else "mvn"
             return f"{wrapper} -q compile", str(folder)
         if "build.gradle" in names or "build.gradle.kts" in names:
-            wrapper = (".\\gradlew.bat" if is_windows else "./gradlew") if "gradlew" in names else "gradle"
+            wrapper = (".\\gradlew.bat" if windows else "./gradlew") if "gradlew" in names else "gradle"
             return f"{wrapper} classes -q", str(folder)
         if any(re.search(r"\.(sln|csproj|fsproj)$", name, re.I) for name in names):
             return "dotnet build", str(folder)
         if any(name in names for name in ("pyproject.toml", "setup.py", "requirements.txt", "main.py")):
-            if any(name in names for name in ("tests", "pytest.ini", "conftest.py")):
-                return "python -m pytest -q -x", str(folder)
+            if uses_pytest(folder, names):
+                return f"{python_cmd} -m pytest -q -x", str(folder)
+            if "tests" in names:
+                return f"{python_cmd} -m unittest discover -s tests", str(folder)
             break
         if folder.parent == folder:
             break
         folder = folder.parent
-    python = list(dict.fromkeys(path for path in files if re.search(r"\.pyi?$", path, re.I)))
-    if python:
-        return "python -m py_compile " + " ".join(f'"{path}"' for path in python), ""
+    python_files = list(dict.fromkeys(path for path in files if re.search(r"\.pyi?$", path, re.I)))
+    if python_files:
+        return f"{python_cmd} -m py_compile " + " ".join(f'"{path}"' for path in python_files), ""
     js = list(dict.fromkeys(path for path in files if re.search(r"\.[cm]?js$", path, re.I)))
     if js:
         return "; ".join(f'node --check "{path}"' for path in js), ""
@@ -134,7 +156,7 @@ def get_codex_usage(path: Path) -> str:
         totals = read_codex(path)
     except (ImportError, OSError):
         return ""
-    return f"Tokens this chat: {totals.get_line()}" if totals.out else ""
+    return f"Tokens this chat: {totals.get_line()}" if totals.new or totals.cached or totals.out else ""
 
 
 def get_codex_parts(text: str) -> list[tuple[int, str, str]]:
@@ -159,11 +181,52 @@ def get_output_text(output: Any) -> str:
     return json.dumps(output)
 
 
+def _read_turn_lines(path: Path, is_user: Any) -> list[str]:
+    chunk = 262144
+    with path.open("rb") as handle:
+        handle.seek(0, 2)
+        end = handle.tell()
+        if end <= chunk:
+            handle.seek(0)
+            return handle.read().decode("utf-8", errors="replace").splitlines()
+        carry = b""
+        collected: list[str] = []
+        while end > 0:
+            start = max(0, end - chunk)
+            handle.seek(start)
+            data = handle.read(end - start) + carry
+            lines = data.splitlines()
+            if start > 0:
+                carry = lines.pop(0) if lines else b""
+            else:
+                carry = b""
+            decoded = [line.decode("utf-8", errors="replace") for line in lines]
+            found = -1
+            for index in range(len(decoded) - 1, -1, -1):
+                try:
+                    row: Any = json.loads(decoded[index])
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and is_user(row):
+                    found = index
+                    break
+            if found >= 0:
+                return decoded[found:] + collected
+            collected = decoded + collected
+            end = start
+    return collected
+
+
 def load_codex_turn(path: Path) -> Turn:
     turn = Turn([], "", False)
     calls: dict[str, str] = {}
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = _read_turn_lines(
+            path,
+            lambda row: row.get("type") == "event_msg"
+            and isinstance(row.get("payload"), dict)
+            and row["payload"].get("type") == "user_message",
+        )
     except OSError:
         return turn
     for line in lines:
@@ -219,9 +282,12 @@ def check_codex(payload: dict[str, Any]) -> dict[str, Any]:
 
 def load_agy_turn(path: Path) -> Turn:
     turn = Turn([], "", False)
-    is_waiting = False
+    pending = 0
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = _read_turn_lines(
+            path,
+            lambda row: row.get("type") == "USER_INPUT" and row.get("source") == "USER_EXPLICIT",
+        )
     except OSError:
         return turn
     for line in lines:
@@ -234,15 +300,24 @@ def load_agy_turn(path: Path) -> Turn:
         kind = row.get("type")
         if kind == "USER_INPUT" and row.get("source") == "USER_EXPLICIT":
             turn = Turn([], "", False)
-            is_waiting = False
+            pending = 0
             continue
-        if kind == "GENERIC" and is_waiting:
-            code = re.search(r"exited with code (-?\d+)", str(row.get("content") or ""))
+        if kind == "SYSTEM_MESSAGE" and "[check-work]" in str(row.get("content") or ""):
+            turn.was_reminded = True
+        if kind == "GENERIC" and pending:
+            pending -= 1
+            if pending:
+                continue
+            code = re.search(r"(?:exited with code|exit code:)\s*(-?\d+)", str(row.get("content") or ""), re.I)
             if code:
                 turn.is_passed = code.group(1) == "0"
-                is_waiting = False
+            else:
+                turn.check = ""
             continue
-        for call in row.get("tool_calls") or []:
+        if kind in ("PLANNER_RESPONSE", "CHECKPOINT") and pending:
+            pending = 0
+            turn.check = ""
+        for index, call in enumerate(row.get("tool_calls") or [], 1):
             if not isinstance(call, dict):
                 continue
             args = call.get("args") if isinstance(call.get("args"), dict) else {}
@@ -251,25 +326,27 @@ def load_agy_turn(path: Path) -> Turn:
                 turn.edited.append(str(args.get("Path")))
                 turn.check = ""
                 turn.is_passed = False
-                is_waiting = False
+                pending = 0
             elif name == "run_command" and turn.edited and is_check(str(args.get("CommandLine") or "")):
                 turn.check = get_real_command(str(args.get("CommandLine")))
                 turn.is_passed = False
-                is_waiting = True
+                pending = index
+    if pending:
+        turn.check = ""
     return turn
 
 
 def check_agy(payload: dict[str, Any]) -> dict[str, Any]:
-    if payload.get("continuationActive") or payload.get("terminationReason") not in (None, "NO_TOOL_CALL"):
+    if payload.get("continuationActive") or payload.get("terminationReason") != "NO_TOOL_CALL":
         return {}
     transcript = str(payload.get("transcriptPath") or "")
     if not transcript:
         return {}
     turn = load_agy_turn(Path(transcript))
-    if not turn.edited or turn.is_passed:
+    if not turn.edited or turn.is_passed or turn.was_reminded:
         return {}
     note = get_note(turn)
-    return {"decision": "continue", "reason": f"[check-work] {note}"} if note else {}
+    return {"decision": "continue", "reason": f"[check-work] {note} Keep the check focused on the changed code."} if note else {}
 
 
 def main() -> int:

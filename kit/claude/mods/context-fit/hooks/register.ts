@@ -47,15 +47,6 @@ async function getStat($: EngineInterface, path: string): Promise<FsStat | undef
     }
 }
 
-function isCovered(ranges: Array<[number, number]>, start: number, end: number): boolean {
-    for (const [low, high] of ranges) {
-        if (low <= start && high >= end) {
-            return true;
-        }
-    }
-    return false;
-}
-
 function addRange(ranges: Array<[number, number]>, start: number, end: number): Array<[number, number]> {
     const merged: Array<[number, number]> = [];
     const sorted = [...ranges, [start, end] as [number, number]].sort((a, b) => a[0] - b[0]);
@@ -74,7 +65,7 @@ function cleanOutput(text: string): string {
     if (!text) {
         return text;
     }
-    const stripped = text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
+    const stripped = text.replace(/\x00/g, " ").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
     const lines = stripped.split("\n").map((line) => {
         const clean = line.replace(/\r$/, "");
         const last = clean.lastIndexOf("\r");
@@ -191,6 +182,10 @@ function isLookup(prompt: string): boolean {
         return false;
     }
     return /\b(greps?|lookups?|single[- ]file|log checks?|quick checks?|find lines?|line numbers?|list files?|locate|check if|where is|which file|inspect logs?|count|status|one file)\b/.test(text);
+}
+
+function hasBudgetNote(prompt: string): boolean {
+    return /(\[budget:|under\s+\d[\d,]*\s*(chars?|characters?|words?|lines?)|max\s+\d[\d,]*\s*(chars?|words?|lines?)|<=?\s*\d[\d,]*\s*(chars?|words?|lines?))/i.test(prompt);
 }
 
 function isDeferredTool(name: string, isOpenIdea: boolean): boolean {
@@ -330,7 +325,9 @@ export const register: Register = (on) => {
     on("session.compact", async ($, e, next) => {
         const done = await next(e);
         if (!e.agentId && !done.skip && e.trigger !== "precompute") {
-            seenReads.clear();
+            for (const read of seenReads.values()) {
+                read.warned = undefined;
+            }
         }
         return done;
     });
@@ -366,14 +363,15 @@ export const register: Register = (on) => {
                 seenReads.delete(key);
             } else {
                 const reqStart = Math.max(1, e.offset ?? 1);
-                const reqEnd = e.limit !== undefined ? Math.min(cached.totalLines, reqStart + e.limit - 1) : cached.totalLines;
-                if (reqEnd >= reqStart && reqEnd - reqStart + 1 >= 60 && isCovered(cached.ranges, reqStart, reqEnd)) {
+                const seenEnd = cached.ranges.find(([low, high]) => low <= reqStart && high >= reqStart)?.[1] ?? 0;
+                const reqEnd = e.limit !== undefined ? Math.min(cached.totalLines, reqStart + e.limit - 1) : seenEnd;
+                if (reqEnd - reqStart + 1 >= 60 && seenEnd >= reqEnd) {
                     const tag = `${reqStart}-${reqEnd}`;
                     if (cached.warned === tag) {
                         cached.warned = undefined;
                     } else {
                         cached.warned = tag;
-                        const note = `context-fit: lines ${reqStart}-${reqEnd} of ${e.file_path} are unchanged and already in this chat. Reuse what you read earlier, or call Read again if you really need it.`;
+                        const note = `context-fit: lines ${reqStart}-${reqEnd} of ${e.file_path} are unchanged and already in this chat. Use the summary, read just the missing lines with offset and limit, or retry once if needed.`;
                         return {
                             result: {
                                 type: "text" as const,
@@ -418,7 +416,7 @@ export const register: Register = (on) => {
         }
         const room = getRoom(fill, true);
         const isSingleLine = e.allow_large && e.limit === 1;
-        if (!isSingleLine && content.length > Math.min(charCap + (isWhole ? 4000 : 160), room + 160)) {
+        if (!isSingleLine && content.length > Math.min(charCap + (isWhole ? 2200 : 160), room + 160)) {
             content = cutText(content, Math.min(charCap, room));
         }
         spent += content.length;
@@ -430,7 +428,7 @@ export const register: Register = (on) => {
         const isPartial = isTextCut && file.content[content.length] !== "\n";
         if (stat && stat.kind === "file" && numLines > 0 && !isPartial) {
             if (seenReads.size >= 256 && !seenReads.has(key)) {
-                seenReads.clear();
+                seenReads.delete(seenReads.keys().next().value!);
             }
             const prior = seenReads.get(key);
             const ranges = prior && prior.mtimeMs === stat.mtimeMs && prior.size === stat.size
@@ -497,7 +495,7 @@ export const register: Register = (on) => {
                 return { ...ran, result, context: [...(ran.context ?? []), note] };
             }
         }
-        const charCap = Math.min(scale(fill, 8000, 2500), getRoom(fill, false));
+        const charCap = Math.min(scale(fill, 5000, 2000), getRoom(fill, false));
         let content = out.content;
         let isTrimmed = false;
         if (typeof content === "string" && content.length > charCap) {
@@ -516,6 +514,38 @@ export const register: Register = (on) => {
         return { ...ran, result: nextResult, context: [...(ran.context ?? []), note] };
     });
 
+    on("session.append", { door: "tool-result" }, async ($, e, next) => {
+        if (e.origin.kind !== "tool" || e.origin.tool !== "WebFetch") {
+            return next(e);
+        }
+        const content = [...e.message.content];
+        for (const [index, block] of content.entries()) {
+            if (block.type !== "tool_result" || block.is_error || typeof block.content !== "string") {
+                continue;
+            }
+            const text = block.content;
+            const open = "\n<fetched-web-content>\n";
+            const close = "\n</fetched-web-content>";
+            const start = text.indexOf(open);
+            if (!text.startsWith("Fetched ") || start < 0 || !text.endsWith(close)) {
+                continue;
+            }
+            const body = text.slice(start + open.length, -close.length);
+            const limit = scale(await getFill($), 12000, 6000);
+            if (body.length <= limit + 1000) {
+                continue;
+            }
+            const saved = await saveFull($, `fetch-${e.uuid}-${index}`, text);
+            if (saved) {
+                const head = cutText(body, Math.floor(limit * 0.75));
+                const tail = body.slice(-Math.floor(limit * 0.25));
+                const preview = `${head}\n... [page shortened] ...\n${tail}`;
+                content[index] = { ...block, content: `${text.slice(0, start)}${open}${preview}${close}\nFull page: ${saved}` };
+            }
+        }
+        return next({ ...e, message: { ...e.message, content } });
+    });
+
     on("tool.call", { tool: "Bash" }, async ($, e, next) => {
         const ran = await next(e);
         if (e.agentId || e.run_in_background || ran.deny !== undefined || ran.isError) {
@@ -531,8 +561,8 @@ export const register: Register = (on) => {
         const fill = await getFill($);
         const isCode = isCodeView(e.command);
         const room = getRoom(fill, isCode);
-        const limit = Math.min(room, isCode ? scale(fill, 7500, 5000) : scale(fill, 2400, 1500));
-        if (total <= Math.min(limit + 2000, room + 160)) {
+        const limit = Math.min(room, isCode ? scale(fill, 6200, 4200) : scale(fill, 2400, 1500));
+        if (total <= Math.min(limit + 1300, room + 160)) {
             spent += total;
             if (cleanStdout !== out.stdout || cleanStderr !== out.stderr) {
                 return { ...ran, result: { ...out, stdout: cleanStdout, stderr: cleanStderr } };
@@ -554,12 +584,17 @@ export const register: Register = (on) => {
     });
 
     on("agent.spawn", async ($, e, next) => {
-        if (e.fork || e.model || e.subagentType !== "general-purpose" || !isLookup(e.prompt)) {
+        if (e.fork) {
             return next(e);
         }
-        if (await $.env.get("ANTHROPIC_BASE_URL")) {
-            return next(e);
+        const updates: { model?: string; prompt?: string } = {};
+        if (!e.model && e.subagentType === "general-purpose" && isLookup(e.prompt) && !(await $.env.get("ANTHROPIC_BASE_URL"))) {
+            updates.model = "haiku";
         }
-        return next({ ...e, model: "haiku" });
+        if (e.prompt && !hasBudgetNote(e.prompt)) {
+            const cap = scale(await getFill($), 2500, 1500);
+            updates.prompt = `${e.prompt}\n\n[Budget: keep the final reply under ${cap} chars; use compact bullets with exact paths and line numbers, no raw file dumps.]`;
+        }
+        return updates.model || updates.prompt ? next({ ...e, ...updates }) : next(e);
     });
 };

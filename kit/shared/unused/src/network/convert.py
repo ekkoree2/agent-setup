@@ -168,15 +168,26 @@ def get_chunk(parts: list[dict[str, Any]], reason: str = "", usage: dict[str, An
     chunk: dict[str, Any] = {"candidates": [candidate]}
     if usage:
         prompt = int(usage.get("prompt_tokens") or 0)
+        out = int(usage.get("completion_tokens") or 0)
+        total = int(usage.get("total_tokens") or prompt + out)
+        if usage.get("prompt_tokens") is None and usage.get("completion_tokens") is not None:
+            prompt = max(0, total - out)
+        if usage.get("completion_tokens") is None and usage.get("prompt_tokens") is not None:
+            out = max(0, total - prompt)
         details = usage.get("prompt_tokens_details") or {}
         cached = details.get("cached_tokens") if isinstance(details, dict) else None
         if cached is None:
             cached = usage.get("prompt_cache_hit_tokens")
+        output = usage.get("completion_tokens_details")
+        thinking = int(output.get("reasoning_tokens") or 0) if isinstance(output, dict) else 0
         chunk["usageMetadata"] = {
             "promptTokenCount": prompt,
-            "candidatesTokenCount": usage.get("completion_tokens", 0),
-            "totalTokenCount": usage.get("total_tokens", 0),
+            "candidatesTokenCount": out,
+            "totalTokenCount": total,
         }
+        if 0 < thinking <= out:
+            chunk["usageMetadata"]["thoughtsTokenCount"] = thinking
+            chunk["usageMetadata"]["candidatesTokenCount"] = out - thinking
         if cached is not None:
             chunk["usageMetadata"]["cachedContentTokenCount"] = min(prompt, max(0, int(cached)))
     return chunk
@@ -191,7 +202,11 @@ class Stream:
     def add(self, data: dict[str, Any]) -> list[dict[str, Any]]:
         if data.get("error"):
             raise ValueError(json.dumps(data["error"]))
-        self.usage = data.get("usage") or self.usage
+        for key, value in (data.get("usage") or {}).items():
+            if isinstance(value, dict):
+                self.usage.setdefault(key, {}).update(value)
+            elif value is not None:
+                self.usage[key] = value
         chunks: list[dict[str, Any]] = []
         for choice in (data.get("choices") or [])[:1]:
             delta: dict[str, Any] = choice.get("delta") or {}

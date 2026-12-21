@@ -23,6 +23,17 @@ class AgyChat(Chat):
         text = load_text(path)
         return next((item for item in Gateway if f"--api {item.key}" in text), Gateway.UNUSED)
 
+    def get_chat_id(self) -> str:
+        chat_id = str(self.payload.get("conversationId") or "")
+        root_id = str(self.payload.get("rootConversationId") or chat_id)
+        return chat_id if chat_id == root_id else ""
+
+    def can_restart(self) -> bool:
+        if self.is_gui or not (self.state / "bin" / "agy.cmd").is_file():
+            return False
+        folder = self.state / "bin"
+        return any(entry and Path(entry) == folder for entry in os.environ.get("PATH", "").split(os.pathsep))
+
     def get_tip(self, current: Gateway | None, wanted: Gateway | None) -> str:
         folder = self.state / "bin"
         entries = os.environ.get("PATH", "").split(os.pathsep)

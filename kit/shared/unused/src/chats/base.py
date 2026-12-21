@@ -10,6 +10,7 @@ from src.utils import load_json
 sys.path.append(str(Path(__file__).resolve().parents[3] / "hooks"))
 
 import gui
+import keys
 
 
 class Chat(ABC):
@@ -36,6 +37,16 @@ class Chat(ABC):
     @abstractmethod
     def get_warning(self, gateway: Gateway) -> str:
         raise NotImplementedError
+
+    def get_chat_id(self) -> str:
+        return ""
+
+    def can_restart(self) -> bool:
+        return not self.is_gui
+
+    def restart(self) -> bool:
+        chat_id = self.get_chat_id()
+        return self.can_restart() and bool(chat_id) and keys.restart(self.name, chat_id)
 
     @abstractmethod
     def get_block(self, text: str) -> dict[str, Any]:
@@ -133,7 +144,12 @@ class Chat(ABC):
             marks = ("×", "error", *(f"{item.key}:" for item in Gateway))
             lines = [line.strip(" │") for line in output if any(mark in line.lower() for mark in marks)]
             return "\n".join([f"switch failed, {self.place} stay on {self._get_name(after)}", *lines])
-        lines = [f"{self.place} use {self._get_name(wanted)} now", self.get_tip(current, wanted)]
+        moved = self.restart()
+        place = "this chat" if moved else self.place
+        lines = [f"{place} uses {self._get_name(wanted)} now", "" if moved else self.get_tip(current, wanted)]
+        if moved:
+            lines[0] = f"reopening this chat on {self._get_name(wanted)}"
+            lines[1] = f"if it does not reopen, start {self.name} again to load its models"
         if wanted is not None:
             lines.append(self.get_warning(wanted))
         return "\n".join(lines)

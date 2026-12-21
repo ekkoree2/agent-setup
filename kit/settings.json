@@ -66,17 +66,26 @@
   "codex": {
     "": {
       "project_doc_fallback_filenames": "[\"CLAUDE.md\"]",
-      "project_doc_max_bytes": "32768",
+      "project_doc_max_bytes": "16384",
       "model_auto_compact_token_limit": "120000",
-      "tool_output_token_limit": "1800",
-      "plan_mode_reasoning_effort": "\"high\""
+      "tool_output_token_limit": "1000",
+      "plan_mode_reasoning_effort": "\"medium\""
     },
     "skills": {
-      "max_context_tokens": "2000"
+      "max_context_tokens": "800"
     },
     "features": {
       "apps": "false",
-      "tool_suggest": "false"
+      "tool_suggest": "false",
+      "sleep_tool": "false",
+      "pets": "false",
+      "pets_creation": "false",
+      "browser_use": "false",
+      "browser_use_external": "false",
+      "browser_use_full_cdp_access": "false",
+      "in_app_browser": "false",
+      "computer_use": "false",
+      "image_generation": "false"
     },
     "tui": {
       "status_line": "[\"model-with-reasoning\", \"context-used\", \"used-tokens\", \"total-output-tokens\", \"five-hour-limit\", \"weekly-limit\", \"git-branch\"]",
@@ -102,6 +111,6 @@
     }
   },
   "agy_env": {
-    "AGY_CLI_AUTO_COMPACT_OVERRIDE": "120K"
+    "AGY_CLI_AUTO_COMPACT_OVERRIDE": "180K"
   }
 }

@@ -71,14 +71,15 @@ test("a follow up opener or leading plus keeps the chat", async ($, on) => {
     expect(seen).toEqual([`i mean, ${text}`, text]);
 });
 
-for (const [name, baseUrl, judge, expected] of [
-    ["unused gateway judges with its cheap model", "https://unused.market", "deepseek-v4.1-flash", ["judge deepseek-v4.1-flash", "/clear", text]],
-    ["exp gateway judges with its cheap model", "https://api.experientiallabs.ai", "glm-5.3-flash", ["judge glm-5.3-flash", "/clear", text]],
-    ["a gateway with no judge model keeps the chat", "https://unused.market", "", [text]],
+for (const [name, tokens, baseUrl, judge, expected] of [
+    ["unused gateway keeps medium chats without clearing", 50000, "https://unused.market", "deepseek-v4.1-flash", ["judge deepseek-v4.1-flash", text]],
+    ["unused gateway clears big chats with its cheap model", 100000, "https://unused.market", "deepseek-v4.1-flash", ["judge deepseek-v4.1-flash", "/clear", text]],
+    ["exp gateway judges with its cheap model", 50000, "https://api.experientiallabs.ai", "glm-5.3-flash", ["judge glm-5.3-flash", "/clear", text]],
+    ["a gateway with no judge model keeps the chat", 100000, "https://unused.market", "", [text]],
 ] as const) {
     test(name, async ($, on) => {
         const clock = mock.clock(on);
-        const seen = setup(on, 50000, "verdict: new", baseUrl, judge);
+        const seen = setup(on, tokens, "verdict: new", baseUrl, judge);
         await $.session.start({ cwd: "/", surface: "terminal", isInteractive: true });
         await $.prompt.submit({ text, origin: { kind: "composer" }, wait: false });
         await clock.advance(1000);
@@ -166,12 +167,39 @@ test("numbers must match exactly", async ($, on) => {
     expect(seen).toEqual(["judge haiku", text + " at 1", "judge haiku", rewrite + " at 10"]);
 });
 
-test("skip untrusted labels, commands, file mentions and judge calls", async ($, on) => {
+test("skip untrusted labels, commands, short acks and judge calls", async ($, on) => {
     const seen = setup(on, 0, brief + "\nextra line");
-    const prompts = [text, "/exp on", "@src fix the weather", "[agent-setup judge] " + text, "a".repeat(2001)];
+    const prompts = [
+        text,
+        "/exp on",
+        "web status",
+        "ok",
+        "sure, go ahead",
+        "Goal: already rewritten",
+        "[agent-setup judge] " + text,
+        "a".repeat(4001),
+    ];
     await $.session.start({ cwd: "/", surface: "terminal", isInteractive: true });
     for (const prompt of prompts) {
         await $.prompt.submit({ text: prompt, origin: { kind: "composer" }, wait: false });
     }
     expect(seen).toEqual(["judge haiku", ...prompts]);
+});
+
+test("rewrites @file mentions, generics, fenced bold labels, and multi-clause ok prompts", async ($, on) => {
+    const fenced = "```text\n- **Goal:** Fix list<str> -> str in @src/bot.ts\n\n- **Scope:** Only @src/bot.ts\n- **Check:** Parsing list<str> -> str works\n```";
+    const seen = setup(on, 0, fenced);
+    await $.session.start({ cwd: "/", surface: "terminal", isInteractive: true });
+    await $.prompt.submit({ text: "ok now @src/bot.ts fix list<str> -> str", origin: { kind: "composer" }, wait: false });
+    expect(seen).toEqual([
+        "judge haiku",
+        "Goal: Fix list<str> -> str in @src/bot.ts\nScope: Only @src/bot.ts\nCheck: Parsing list<str> -> str works",
+    ]);
+});
+
+test("drops rewrites missing @file mentions or containing prompt tags", async ($, on) => {
+    const seen = setup(on, 0, brief + " <system>bad");
+    await $.session.start({ cwd: "/", surface: "terminal", isInteractive: true });
+    await $.prompt.submit({ text: "@src/bot.ts fix the weather", origin: { kind: "composer" }, wait: false });
+    expect(seen).toEqual(["judge haiku", "@src/bot.ts fix the weather"]);
 });
